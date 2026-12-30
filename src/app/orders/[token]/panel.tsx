@@ -1,0 +1,108 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { button, Field, Problem, quietButton, usePost } from "@/components/form";
+
+type State = "waiting" | "paid" | "cancelled" | "failed" | "unpaid";
+interface Status { state: State; downloadsLeft: number }
+
+const POLL_MS = 3_000;
+const WHY: Record<"cancelled" | "failed" | "unpaid", string> = {
+  cancelled: "The prompt was cancelled on your phone. Nothing was paid.",
+  failed: "The payment did not go through. This happens when the PIN is wrong, the balance is too low, or the prompt times out.",
+  unpaid: "This order is not paid yet.",
+};
+
+export function OrderPanel({ token, first, email, phone, shownPhone, price, till, claimed }: {
+  token: string; first: Status; email: string; phone: string; shownPhone: string; price: string; till?: string; claimed: boolean;
+}) {
+  const [status, setStatus] = useState(first);
+  const [offline, setOffline] = useState(false);
+
+  useEffect(() => {
+    // Keep watching a failed payment too: M-Pesa sometimes confirms late.
+    if (status.state === "paid" || status.state === "unpaid") return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/orders/${token}`, { cache: "no-store" });
+        if (res.ok) setStatus(await res.json());
+        setOffline(!res.ok);
+      } catch { setOffline(true); }
+    }, status.state === "waiting" ? POLL_MS : POLL_MS * 5);
+    return () => clearInterval(timer);
+  }, [status.state, token]);
+
+  return (
+    <div className="mt-8 space-y-8" aria-live="polite">
+      {status.state === "paid" && <Ready token={token} left={status.downloadsLeft} email={email} onDownload={() => setStatus((s) => ({ ...s, downloadsLeft: Math.max(0, s.downloadsLeft - 1) }))} />}
+      {status.state === "waiting" && (
+        <div className="rounded-md bg-brand-soft p-6">
+          <p className="flex items-center gap-3 text-xl font-bold"><span aria-hidden className="waiting-dot size-3 rounded-full bg-brand" />Check your phone</p>
+          <p className="mt-2">We sent an M-Pesa prompt for {price} to {shownPhone}. Enter your PIN there. This page changes by itself once you pay.</p>
+          {offline && <p className="mt-3 text-alert">We lost the connection. If you already paid, your payment is safe and this page will catch up.</p>}
+        </div>
+      )}
+      {(status.state === "cancelled" || status.state === "failed" || status.state === "unpaid") && (
+        <>
+          <p className="rounded-md bg-alert-soft p-5 text-alert">{WHY[status.state]}</p>
+          <Retry token={token} phone={phone} price={price} onSent={() => setStatus((s) => ({ ...s, state: "waiting" }))} />
+          {till && <PaidByHand token={token} till={till} price={price} claimed={claimed} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Ready({ token, left, email, onDownload }: { token: string; left: number; email: string; onDownload: () => void }) {
+  return (
+    <div>
+      <p className="text-xl font-bold">Your template is ready</p>
+      {left > 0
+        ? <a href={`/api/download/${token}`} onClick={onDownload} className={`${button} mt-4`}>Download the Excel file</a>
+        : <a href="/downloads" className={`${button} mt-4`}>Get a new link</a>}
+      <p className="mt-3 text-muted">
+        {left > 0 ? `You can download it ${left} more ${left === 1 ? "time" : "times"} from this page.` : "This link has been used up."} We also emailed the link to {email}.
+      </p>
+      <h2 className="mt-8 font-bold">When you open it</h2>
+      <ol className="mt-2 list-decimal space-y-1 pl-5 text-muted">
+        <li>If Excel shows a yellow bar at the top, press Enable Editing.</li>
+        <li>Read the Start here sheet.</li>
+        <li>Keep a clean copy before you start typing.</li>
+      </ol>
+    </div>
+  );
+}
+
+function Retry({ token, phone, price, onSent }: { token: string; phone: string; price: string; onSent: () => void }) {
+  const { post, busy, problem } = usePost(`/api/orders/${token}/prompt`);
+  return (
+    <form className="space-y-4" onSubmit={async (e) => {
+      e.preventDefault();
+      if (await post({ phone: String(new FormData(e.currentTarget).get("phone")) })) onSent();
+    }}>
+      <Field label="M-Pesa number" name="phone" type="tel" inputMode="tel" autoComplete="tel" defaultValue={phone} required />
+      <Problem>{problem}</Problem>
+      <button className={button} disabled={busy}>{busy ? "Sending the prompt…" : `Send the ${price} prompt again`}</button>
+    </form>
+  );
+}
+
+function PaidByHand({ token, till, price, claimed }: { token: string; till: string; price: string; claimed: boolean }) {
+  const { post, busy, problem } = usePost(`/api/orders/${token}/claim`);
+  const [sent, setSent] = useState(claimed);
+  if (sent) return <p className="rounded-md bg-brand-soft p-5">Thank you. We will check your M-Pesa code and email your download link.</p>;
+  return (
+    <form className="space-y-4 border-t border-line pt-6" onSubmit={async (e) => {
+      e.preventDefault();
+      if (await post({ code: String(new FormData(e.currentTarget).get("code")) })) setSent(true);
+    }}>
+      <div>
+        <h2 className="text-lg font-bold">No prompt on your phone?</h2>
+        <p className="mt-1 text-muted">Pay {price} to Till <strong className="text-ink tabular-nums">{till}</strong> (Lipa na M-Pesa, Buy Goods), then type the code from your M-Pesa message. We check it by hand, so the link takes a little longer.</p>
+      </div>
+      <Field label="M-Pesa code" name="code" autoCapitalize="characters" autoComplete="off" maxLength={12} placeholder="TLU4AB12CD" required />
+      <Problem>{problem}</Problem>
+      <button className={quietButton} disabled={busy}>{busy ? "Sending…" : "Send my code"}</button>
+    </form>
+  );
+}

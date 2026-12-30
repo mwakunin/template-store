@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #17231d;
+  --color-muted: #56655d;
+  --color-line: #cbd6d0;
+  --color-brand: #0f5a3c;
+  --color-brand-dark: #0a4630;
+  --color-brand-soft: #e4f0ea;
+  /* The "type here" yellow from the sheets. Every box a visitor fills in uses it. */
+  --color-cell: #fff9e0;
+  --color-alert: #a32f17;
+  --color-alert-soft: #fbe6e0;
+  --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+@layer base {
+  html { color-scheme: light; }
+  body { background: #fff; color: var(--color-ink); font-family: var(--font-sans); line-height: 1.55; }
+  h1, h2, h3 { line-height: 1.15; text-wrap: balance; }
+  :focus-visible { outline: 3px solid var(--color-brand); outline-offset: 2px; }
+  button:not(:disabled) { cursor: pointer; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .waiting-dot { animation: waiting 1.4s ease-in-out infinite; }
+  @keyframes waiting { 50% { opacity: 0.25; } }
+}
