@@ -152,7 +152,7 @@ const money: Report = new Report("Money", [
   { heading: "Rent received" },
   ...Array.from({ length: PROPERTIES }, (_, i): ReportLine => {
     const p = setup.listItem("properties", i);
-    return { key: `p${i}`, label: "", labelRef: p, f: (m) => `IF(${p}="",0,${got(m, RENT, `,${payments.all("property")},${p}`)})` };
+    return { key: `p${i}`, label: "", labelRef: p, f: (m) => `IF(OR(${p}="",${setup.listRepeats("properties", i)}),0,${got(m, RENT, `,${payments.all("property")},${p}`)})` };
   }),
   { key: "other", label: "Water and other charges received", f: (m) => got(m, OTHER) },
   { key: "in", label: "Total received", strong: true, f: (m) => money.sum("p0", "other", m) },
@@ -186,7 +186,7 @@ const tax: Table = new Table("Rental tax", 12, [
 ], 7);
 
 const properties: Table = new Table("Properties", PROPERTIES, [
-  { key: "name", label: "Property", width: 28, kind: "calc", format: "@", f: (r) => `${setup.listItem("properties", r - 5)}&""` },
+  { key: "name", label: "Property", width: 28, kind: "calc", format: "@", f: (r) => setup.listName("properties", r - 5) },
   { key: "let", label: "Units let now", width: 12, kind: "calc", format: FORMAT.count, f: (r) => `IF(${properties.at("name", r)}="",0,SUMPRODUCT((${tenants.all("property")}=${properties.at("name", r)})*(${tenants.all("first")}<=${monthNo(today)})*(${tenants.all("last")}>=${monthNo(today)})))` },
   { key: "in", label: "Received this year", width: 17, kind: "calc", f: (r) => `IF(${properties.at("name", r)}="",0,${[RENT, OTHER].map((f) => `SUMIFS(${payments.all("amount")},${payments.all("property")},${properties.at("name", r)},${payments.all("for")},"${f}")`).join("+")})` },
   {
@@ -281,6 +281,15 @@ const checks: ExcelCheck[] = [
       { ...tax.cell("rent", 2), value: 30_000 }, { ...money.cell("p1", 1), value: 30_000 },
       { ...payments.cell("fix", 1), value: "This code is here twice" }, { ...payments.cell("fix", 5), value: "Account is not on Tenants" },
       { ...properties.cell("costs", 2), value: 4_000 }, { ...properties.cell("net", 2), value: 26_000 },
+    ],
+  },
+  {
+    name: "a property typed twice on Setup is counted once",
+    set: [{ ...setup.listCell("properties", 2), value: "Court" }],
+    expect: [
+      // 15,000 twice from the Court, and 30,000 from the Shops.
+      { ...money.cell("p0", 1), value: 30_000 }, { ...money.cell("p2", 1), value: 0 }, { ...money.cell("in", 1), value: 60_000 },
+      { ...properties.cell("name", 3), value: "" },
     ],
   },
 ];

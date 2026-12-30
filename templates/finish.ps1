@@ -47,12 +47,20 @@ function Set-Cell($range, $value) {
     $null = [System.__ComObject].InvokeMember('Value2', [Reflection.BindingFlags]::SetProperty, $null, $range, @($plain))
 }
 
+# Asks Excel to count the cells with an error. A sheet passes only on a clear 0:
+# no answer, or any other one, is a problem. Excel's own search for errors
+# (SpecialCells) can't be used, because it refuses to look at a protected sheet.
 function Test-NoErrors($book, [string]$label) {
     foreach ($sheet in $book.Worksheets) {
-        $bad = $null
-        # -4123 = formulas, 16 = errors. Throws when there are none.
-        try { $bad = $sheet.UsedRange.SpecialCells(-4123, 16) } catch { }
-        if ($null -ne $bad) { Write-Failure "$label, sheet '$($sheet.Name)': formula error in $($bad.Address($false, $false))" }
+        $area = $sheet.UsedRange.Address($false, $false)
+        $count = $null
+        try { $count = $sheet.Evaluate("SUMPRODUCT(--ISERROR($area))") }
+        catch { Write-Failure "$label, sheet '$($sheet.Name)': could not look for errors. $_"; continue }
+        if ($count -isnot [double]) { Write-Failure "$label, sheet '$($sheet.Name)': could not look for errors in $area" }
+        elseif ($count -ne 0) {
+            $row = $sheet.Evaluate("MIN(IF(ISERROR($area),ROW($area)))")
+            Write-Failure "$label, sheet '$($sheet.Name)': $count formula errors, the first in row $row"
+        }
     }
 }
 

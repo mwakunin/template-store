@@ -49,7 +49,14 @@ export const RENTAL_RATES = {
 
 export interface PayInputs {
   basic: number;
+  /** Paid regularly, and overtime. */
   allowances: number;
+  /**
+   * Bonus, leave allowance and other pay that isn't regular. It is taxed, but
+   * KRA leaves it out of the pay the Housing Levy is charged on: public notice of
+   * 15 August 2023, kra.go.ke/news-center/public-notices/1979-affordable-housing-levy-ahl.
+   */
+  oneOff?: number;
   pension: number;
   insurance: number;
   mortgageInterest: number;
@@ -73,10 +80,10 @@ export interface PayResult {
  */
 export function calculatePay(i: PayInputs): PayResult {
   const r = PAYE_RATES;
-  const gross = i.basic + i.allowances;
+  const gross = i.basic + i.allowances + (i.oneOff ?? 0);
   const nssf = Math.min(gross, r.nssfUpperLimit) * r.nssfRate;
   const shif = gross > 0 ? Math.max(gross * r.shifRate, r.shifMinimum) : 0;
-  const housingLevy = gross * r.housingLevyRate;
+  const housingLevy = (i.basic + i.allowances) * r.housingLevyRate;
   const pension = Math.min(nssf + i.pension, r.pensionCap, i.basic * r.pensionShareOfBasic);
   const taxable = Math.max(
     0,

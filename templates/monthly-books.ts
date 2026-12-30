@@ -2,8 +2,9 @@
 // the expenses that have no eTIMS invoice.
 import {
   addSheet, banner, calc, choose, COLOR, column, day, FORMAT, headers, input, licenceSheet, newWorkbook, onlyAmounts,
-  onlyDates, protect, startSheet, text, warnWhenFilled, type Sheet, type Template,
+  onlyDates, onlyOnce, protect, startSheet, text, warnWhenFilled, type Sheet, type Template,
 } from "./kit";
+import { repeats } from "./blocks";
 
 const FIRST = 5;
 const ROWS = 1_500;
@@ -24,8 +25,9 @@ const GROUPS = {
   otherOut: { label: "Not a cost", first: 42, rows: 6, names: ["Owner took money out", "Loan repaid (not interest)", "Equipment bought", "KRA taxes paid (VAT, PAYE, income tax)"] },
 } as const;
 type Group = keyof typeof GROUPS;
-const SALES_LIST = `Setup!$F$6:$F$17`;
-const EXPENSE_LIST = `Setup!$F$18:$F$47`;
+const LISTS = { sales: { first: 6, last: 17 }, expenses: { first: 18, last: 47 } };
+const SALES_LIST = `Setup!$F$${LISTS.sales.first}:$F$${LISTS.sales.last}`;
+const EXPENSE_LIST = `Setup!$F$${LISTS.expenses.first}:$F$${LISTS.expenses.last}`;
 /** The expense categories that count as a cost, so not drawings, loans or tax. */
 const COST_LIST = `Setup!$F$18:$F$41`;
 
@@ -87,6 +89,17 @@ export const monthlyBooks: Template = {
       expect: [
         { sheet: "Sales", cell: `H${LAST}`, value: 0 },
         { sheet: "Profit and loss", cell: `O${PL.salesTotal}`, value: 1_160 },
+      ],
+    },
+    {
+      name: "a category typed twice on Setup is counted once",
+      set: [
+        { sheet: "Setup", cell: "F10", value: "Shop sales" }, { sheet: "Setup", cell: "F22", value: "Rent" }, { sheet: "Setup", cell: "F41", value: "Rent" },
+        { sheet: "Sales", cell: "B5", value: "2027-01-10" }, { sheet: "Sales", cell: "E5", value: "Shop sales" }, { sheet: "Sales", cell: "F5", value: 1_000 }, { sheet: "Sales", cell: "I5", value: "Cash" },
+        { sheet: "Expenses", cell: "B6", value: "2027-01-11" }, { sheet: "Expenses", cell: "E6", value: "Rent" }, { sheet: "Expenses", cell: "G6", value: 300 }, { sheet: "Expenses", cell: "J6", value: "Cash" },
+      ],
+      expect: [
+        { sheet: "Profit and loss", cell: `C${PL.salesTotal}`, value: 1_000 }, { sheet: "Profit and loss", cell: `C${PL.net}`, value: 700 },
       ],
     },
   ],
@@ -163,6 +176,7 @@ export const monthlyBooks: Template = {
         input(setup, `F${g.first + i}`, g.names[i] ?? null);
       }
     }
+    for (const l of Object.values(LISTS)) onlyOnce(setup, "F", l.first, l.last);
     await protect(setup);
 
     const vat = (amount: string, flag: string) => `IF(AND(Setup!$C$6="Yes",${flag}="Yes"),ROUND(${amount}*Setup!$C$7/(1+Setup!$C$7),2),0)`;
@@ -247,7 +261,8 @@ export const monthlyBooks: Template = {
         const r = first + i;
         monthRow(pl, r, "", (m) => {
           const where = `${col(sheet, "E")},${c},${inMonth(sheet, m)}`;
-          return `IF(${c}="",0,SUMIFS(${col(sheet, amount)},${where})-SUMIFS(${col(sheet, vatCol)},${where}))`;
+          // A name typed twice counts in its first line only.
+          return `IF(OR(${c}="",${repeats("F", LISTS[sheet === "Sales" ? "sales" : "expenses"].first, GROUPS[g].first + i)}),0,SUMIFS(${col(sheet, amount)},${where})-SUMIFS(${col(sheet, vatCol)},${where}))`;
         });
         calc(pl, `B${r}`, `${c}&""`, "@");
       }

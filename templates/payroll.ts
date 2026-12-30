@@ -92,7 +92,8 @@ const months: Table[] = MONTHS.map((_, m) => {
   const who = (k: string, r: number) => `Staff!${staff.at(k, r)}`;
   const start = `DATE(${setup.ref("year")},${m + 1},1)`;
   /** Carries on from the month before; January starts from the Staff sheet. */
-  const runsOn = (key: string, label: string): Col => ({ key, label, width: 13, kind: "money", start: (r) => (m === 0 ? who(key, r) : `${TAB[m - 1]}!${months[m - 1].at(key, r)}`) });
+  const before = (key: string, r: number) => (m === 0 ? who(key, r) : `${TAB[m - 1]}!${months[m - 1].at(key, r)}`);
+  const runsOn = (key: string, label: string): Col => ({ key, label, width: 13, kind: "money", start: (r) => before(key, r) });
   const money = (key: string, label: string, f: (r: number) => string, bold = false): Col => ({ key, label, width: 13, kind: "calc", bold, f });
   const working = (key: string, f: (r: number) => string): Col => ({ key, label: "Working", width: 11, kind: "calc", hidden: true, f });
   const share = (r: number) => `(1-MIN(1,${at("days", r)}/${setup.ref("days")}))`;
@@ -103,7 +104,8 @@ const months: Table[] = MONTHS.map((_, m) => {
     { key: "name", label: "Name", width: 26, kind: "calc", format: "@", f: (r) => `${who("name", r)}&""` },
     runsOn("basic", "Basic pay"),
     runsOn("allow", "Regular allowances"),
-    { key: "extra", label: "Overtime, bonus", width: 13, kind: "money" },
+    { key: "extra", label: "Overtime", width: 13, kind: "money" },
+    { key: "oneOff", label: "Bonus, leave allowance", width: 13, kind: "money" },
     { key: "days", label: "Unpaid days", width: 9, kind: "count" },
     runsOn("pension", "Pension besides NSSF"),
     runsOn("medical", "Retirement medical fund"),
@@ -111,10 +113,12 @@ const months: Table[] = MONTHS.map((_, m) => {
     runsOn("mortgage", "Mortgage interest, for relief"),
     runsOn("loans", "Loan, SACCO, HELB"),
     { key: "advance", label: "Advance, other deductions", width: 13, kind: "money" },
-    money("gross", "Gross pay", (r) => ifOn(r, `ROUND((${at("basic", r)}+${at("allow", r)})*${share(r)}+${at("extra", r)},2)`), true),
+    { key: "claims", label: "Personal relief here?", width: 11, kind: "pick", list: quoted(["Yes", "No"]), help: "No if this person claims the relief at another job.", start: (r) => `${before(m === 0 ? "relief" : "claims", r)}&""` },
+    money("gross", "Gross pay", (r) => ifOn(r, `ROUND((${at("basic", r)}+${at("allow", r)})*${share(r)}+${at("extra", r)}+${at("oneOff", r)},2)`), true),
     money("nssf", "NSSF", (r) => `ROUND(MIN(${at("gross", r)},${rate("nssfHigh", m)})*${rate("nssfRate", m)},2)`),
     money("shif", "SHIF", (r) => `IF(${at("gross", r)}>0,ROUND(MAX(${at("gross", r)}*${rate("shifRate", m)},${rate("shifMin", m)}),2),0)`),
-    money("levy", "Housing Levy", (r) => `ROUND(${at("gross", r)}*${rate("levy", m)},2)`),
+    // KRA charges it on basic pay and regular allowances, so not on a bonus. See rates.ts.
+    money("levy", "Housing Levy", (r) => ifOn(r, `ROUND((${at("gross", r)}-${at("oneOff", r)})*${rate("levy", m)},2)`)),
     money("paye", "PAYE", (r) => `ROUND(MAX(0,${at("tax", r)}-${at("relief", r)}-${at("insRelief", r)}),2)`),
     money("other", "Other deductions", (r) => ifOn(r, `${at("pension", r)}+${at("medical", r)}+${at("loans", r)}+${at("advance", r)}`)),
     money("net", "Net pay", (r) => `${at("gross", r)}-SUM(${at("nssf", r)}:${at("other", r)})`, true),
@@ -132,7 +136,7 @@ const months: Table[] = MONTHS.map((_, m) => {
     working("mortOk", (r) => ifOn(r, `MIN(${at("mortgage", r)}+0,${rate("mortCap", m)})`)),
     working("taxable", (r) => `MAX(0,${at("gross", r)}-${at("penOk", r)}-${at("shif", r)}-${at("levy", r)}-${at("medOk", r)}-${at("mortOk", r)})`),
     working("tax", (r) => `ROUND(SUMPRODUCT((${at("taxable", r)}>${bandRange})*(${at("taxable", r)}-${bandRange})*${stepRange}),2)`),
-    working("relief", (r) => `IF(OR(${at("gross", r)}=0,${who("relief", r)}="No"),0,${rate("relief", m)})`),
+    working("relief", (r) => `IF(OR(${at("gross", r)}=0,${at("claims", r)}="No"),0,${rate("relief", m)})`),
     working("insRelief", (r) => ifOn(r, `ROUND(MIN(${at("insurance", r)}*${rate("insRate", m)},${rate("insCap", m)}),2)`)),
   ]);
 });
@@ -169,7 +173,7 @@ const returns: Table = new Table("Returns", STAFF, [
   { key: "on", label: "Working", width: 10, kind: "calc", hidden: true, f: (r) => `IF(${chosen("gross", r)}+ABS(${chosen("net", r)})>0,1,0)` },
   { key: "slot", label: "Working", width: 10, kind: "calc", hidden: true, f: (r) => `IF(${returns.at("on", r)}=0,0,SUM(${returns.upTo("on", r)}))` },
   { key: "nssfOwn", label: "Working", width: 10, kind: "calc", hidden: true, f: (r) => `IF(${returns.at("on", r)}=0,0,${chosen("nssf", r)})` },
-  ...["basic", "allow", "extra", "cut", "pension", "loans", "advance"].map((k) => fromMonth(k, "Working", 10, true)),
+  ...["basic", "allow", "extra", "oneOff", "cut", "pension", "loans", "advance"].map((k) => fromMonth(k, "Working", 10, true)),
   { ...fromStaff("no", "Working", 10), hidden: true },
 ]);
 const total = (key: string) => `SUM(${returns.all(key)})`;
@@ -210,7 +214,7 @@ const P9 = "P9 figures";
 /** Label, width and formula for month m (0 to 11), written on row r. */
 const p9Cols: [string, number, (m: number, r: number) => string][] = [
   ["A. Basic pay", 13, (m) => ofMonth(m, "basicPaid")],
-  ["Cash allowances, overtime", 13, (_, r) => `E${r}-C${r}`],
+  ["Allowances and other cash pay", 14, (_, r) => `E${r}-C${r}`],
   ["D. Total gross pay", 13, (m) => ofMonth(m, "gross")],
   ["E1. 30% of A", 12, (m, r) => `ROUND(C${r}*${rate("penShare", m)},2)`],
   ["E2. Pension paid", 12, (m, r) => `IF(E${r}=0,0,${ofMonth(m, "nssf")}+${ofMonth(m, "pension")})`],
@@ -311,6 +315,26 @@ const checks: ExcelCheck[] = [
     ],
   },
   {
+    name: "no Housing Levy on a bonus, but it is taxed; overtime carries both",
+    set: [
+      ...hire(10, 50_000), ...hire(11, 50_000),
+      { ...months[0].cell("oneOff", 10), value: 10_000 }, { ...months[0].cell("extra", 11), value: 10_000 },
+    ],
+    expect: [
+      { ...months[0].cell("gross", 10), value: 60_000 }, { ...months[0].cell("levy", 10), value: 750 }, ...line(0, 10, pay(50_000, { oneOff: 10_000 })),
+      { ...months[0].cell("levy", 11), value: 900 }, ...line(0, 11, pay(50_000, { allowances: 10_000 })),
+      { ...months[1].cell("gross", 10), value: 50_000 },
+    ],
+  },
+  {
+    name: "personal relief can stop in one month and leaves earlier months alone",
+    set: [{ ...months[3].cell("claims", 10), value: "No" }],
+    expect: [
+      { ...months[1].cell("paye", 10), value: 5_845.85 }, { ...months[2].cell("paye", 10), value: 5_845.85 },
+      { ...months[3].cell("paye", 10), value: 8_245.85 }, { ...months[4].cell("paye", 10), value: 8_245.85 }, { ...months[11].cell("claims", 10), value: "No" },
+    ],
+  },
+  {
     name: "second-job staff get no personal relief",
     set: staff.type(1, { relief: "No" }),
     expect: [{ ...months[0].cell("paye", 1), value: 8_245.85 }],
@@ -378,7 +402,7 @@ export const payrollRegister: Template = {
         "On the Setup sheet, type your business details.",
         "On the Staff sheet, add each person once, with the pay and regular deductions they start with.",
         "Open the month's sheet. Add overtime, bonuses, unpaid days and advances. Everything else is worked out.",
-        "When someone's pay changes, type the new amount on the sheet of the month it starts. Later months follow, and earlier months stay as they were.",
+        "When someone's pay changes, or they start or stop claiming personal relief with you, type it on the sheet of the month it starts. Later months follow, and earlier months stay as they were.",
         `On ${END}, pick the month to see what to pay KRA, NSSF, SHA and each person. Then print the Payslips sheet.`,
         "Each month, check the Rates sheet. A new rate goes in the month it starts, and later months follow.",
       ],
@@ -397,6 +421,7 @@ export const payrollRegister: Template = {
         `Rates checked on ${R.checkedOn}. Only January is marked as checked: NSSF limits normally change every February, and a law to change PAYE bands was expected in Parliament in 2027.`,
         "It is for staff who live in Kenya and are paid monthly in cash. It doesn't cover casual workers, non-residents, benefits such as a car or housing, disability exemptions, gratuity or lump sums.",
         "The Returns sheet follows the order of KRA's guide to its PAYE return, for typing or copying across. It is not KRA's own import file.",
+        "Housing Levy is not charged on a bonus, leave allowance or other one-off pay, because KRA's notice of 15 August 2023 leaves out pay that isn't regular. That notice doesn't mention overtime, so overtime is charged. NSSF and SHIF are charged on both. If you pay large bonuses, ask your accountant.",
         "The SHIF minimum of KES 300 is widely reported. Confirm it with SHA if you pay anyone less than about KES 11,000.",
         "Pay is private. Put a password on this file: File > Info > Protect Workbook > Encrypt with Password.",
       ],
@@ -433,7 +458,7 @@ export const payrollRegister: Template = {
       say(ws, "B3", `IF(Rates!$${rateCol(m)}$${CHECKED}="Yes","","Check the Rates sheet for ${MONTHS[m]} before you pay, then set it to Yes.")`, { bold: true, color: COLOR.alert });
       const r = t.last + 1;
       text(ws, `B${r}`, "Total", { bold: true });
-      t.cols.forEach((c, i) => { if (!c.hidden && c.format !== "@" && c.key !== "days") calc(ws, `${column(2 + i)}${r}`, `SUM(${column(2 + i)}${t.first}:${column(2 + i)}${t.last})`, FORMAT.moneyOrBlank, { bold: true, soft: true }); });
+      t.cols.forEach((c, i) => { if (!c.hidden && c.format !== "@" && c.kind !== "pick" && c.key !== "days") calc(ws, `${column(2 + i)}${r}`, `SUM(${column(2 + i)}${t.first}:${column(2 + i)}${t.last})`, FORMAT.moneyOrBlank, { bold: true, soft: true }); });
       await protect(ws);
     }
 
@@ -493,9 +518,9 @@ export const payrollRegister: Template = {
       put(2, "D", '"Deductions"', { color: COLOR.muted });
       pair(3, ["Basic pay", val("basic")], ["PAYE", val("paye")]);
       pair(4, ["Allowances", val("allow")], ["NSSF", val("nssfOwn")]);
-      pair(5, ["Overtime and bonus", val("extra")], ["SHIF (Social Health Insurance)", val("shif")]);
-      pair(6, ["Less unpaid days", `-${val("cut")}`], ["Affordable Housing Levy", val("levy")]);
-      pair(7, null, ["Pension and medical fund", `${val("pension")}+${val("medical")}`]);
+      pair(5, ["Overtime", val("extra")], ["SHIF (Social Health Insurance)", val("shif")]);
+      pair(6, ["Bonus, leave allowance", val("oneOff")], ["Affordable Housing Levy", val("levy")]);
+      pair(7, ["Less unpaid days", `-${val("cut")}`], ["Pension and medical fund", `${val("pension")}+${val("medical")}`]);
       pair(8, null, ["Loan, SACCO, HELB and advance", `${val("loans")}+${val("advance")}`]);
       pair(9, ["Gross pay", val("gross")], ["Total deductions", `${val("gross")}-${val("net")}`], true);
       put(10, "B", '"Net pay"', { bold: true, color: COLOR.brand });
@@ -528,7 +553,7 @@ export const payrollRegister: Template = {
     });
     text(p9, `B${P9_FIRST + 12}`, "Total", { bold: true });
     p9Cols.forEach((_, i) => { const c = column(3 + i); calc(p9, `${c}${P9_FIRST + 12}`, `SUM(${c}${P9_FIRST}:${c}${P9_FIRST + 11})`, FORMAT.money, { bold: true, soft: true }); });
-    text(p9, `B${P9_FIRST + 14}`, "KRA's form has no column for cash allowances and overtime. They are shown beside column A here, and are inside column D. Ask your accountant how you should show them.", { color: COLOR.muted });
+    text(p9, `B${P9_FIRST + 14}`, "KRA's form has no column for cash allowances, overtime and bonuses. They are shown beside column A here, and are inside column D. Ask your accountant how you should show them.", { color: COLOR.muted });
     text(p9, `B${P9_FIRST + 15}`, "Columns B and C of the form are for benefits and housing, which this file doesn't cover.", { color: COLOR.muted });
     await protect(p9);
 

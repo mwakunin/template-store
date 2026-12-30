@@ -141,6 +141,7 @@ export const PRODUCTS: Product[] = [
       { name: "Products", what: "Up to 300 products, with stock left and an order alert" },
       { name: "Stock in", what: "Deliveries, by the pack or the piece" },
       { name: "Sales", what: "Each sale at its own cost, and stock lost or used" },
+      { name: "Price changes", what: "New prices and pack sizes. Past sales keep the old ones" },
       { name: "Customers", what: "Who owes you, their limit, and a reminder to send" },
       { name: "Day end", what: "What should be in the till on any day" },
       { name: "Profit and loss", what: "Sales, cost of stock, costs and profit for 12 months" },
@@ -162,6 +163,7 @@ export const PRODUCTS: Product[] = [
       { name: "Expiring", what: "Batches that expired or soon will, earliest first" },
       { name: "Stock in", what: "Deliveries by batch, with what is left of each" },
       { name: "Sales", what: "Each sale, asking for a prescription number when one is needed" },
+      { name: "Price changes", what: "New prices and pack sizes. Past sales keep the old ones" },
       { name: "Suppliers", what: "What you owe, and what is overdue" },
       { name: "Profit and loss", what: "Sales, cost of stock, expired stock and profit for 12 months" },
     ],
@@ -182,6 +184,8 @@ export const PRODUCTS: Product[] = [
     updatedOn: "2026-12-30",
     sheets: [
       { name: "Visits", what: "One line for each service, by patient number" },
+      { name: "Paid later", what: "Balances patients pay on another day" },
+      { name: "Price changes", what: "New prices. Past bills keep the old ones" },
       { name: "Claims", what: "What you claimed, what came back, and days waiting" },
       { name: "Owed to you", what: "Unclaimed, waiting and rejected money for each payer" },
       { name: "Clinicians", what: "What each one billed between two dates, and their share" },
@@ -206,6 +210,7 @@ export const PRODUCTS: Product[] = [
     sheets: [
       { name: "Menu", what: "Food cost and profit for up to 80 dishes, and the price that meets your aim" },
       { name: "Recipes and Ingredients", what: "What goes in each dish, at today's prices, less waste" },
+      { name: "Price changes", what: "New menu prices. Past sales keep the old ones" },
       { name: "Takings", what: "Cash, M-Pesa, card and delivery apps, checked against dishes sold" },
       { name: "Stock count", what: "What is left at the end of each month, and its value" },
       { name: "Rota", what: "Shifts, hours and pay for a week, ready to print" },

@@ -176,8 +176,10 @@ export function onlyDates(ws: Sheet, range: string): void {
   });
 }
 
-export function onlyAmounts(ws: Sheet, range: string): void {
+/** `note` pops up beside a cell when it is picked. */
+export function onlyAmounts(ws: Sheet, range: string, note?: string): void {
   addValidation(ws, range, {
+    ...(note ? { showInputMessage: true, promptTitle: "Before you type", prompt: note } : {}),
     type: "decimal",
     operator: "greaterThanOrEqual",
     allowBlank: true,
@@ -185,6 +187,18 @@ export function onlyAmounts(ws: Sheet, range: string): void {
     showErrorMessage: true,
     errorTitle: "Type an amount",
     error: "Type a number that is not below zero, without KES or letters.",
+  });
+}
+
+/** For a list of names the reports add up by: a repeated name would be counted twice. */
+export function onlyOnce(ws: Sheet, col: string, first: number, last: number): void {
+  addValidation(ws, `${col}${first}:${col}${last}`, {
+    type: "custom",
+    allowBlank: true,
+    formulae: [`COUNTIF($${col}$${first}:$${col}$${last},${col}${first})=1`],
+    showErrorMessage: true,
+    errorTitle: "Already in the list",
+    error: "This name is already in the list. Use each name once.",
   });
 }
 
@@ -243,7 +257,8 @@ export async function startSheet(wb: Workbook, guide: Guide): Promise<void> {
   const line = (left: string, right: string, bold = false) => {
     text(ws, `B${r}`, left, { bold, wrap: true });
     text(ws, `C${r}`, right, { wrap: true });
-    ws.getRow(r).height = right.length > 92 ? 34 : 19;
+    const lines = Math.ceil(right.length / 92);
+    ws.getRow(r).height = lines > 1 ? 4 + 15 * lines : 19;
     r += 1;
   };
 

@@ -5,8 +5,8 @@
 // recipes. The recipes give the figure to compare it with, and the gap is
 // waste, big portions or theft.
 import {
-  categoryLines, costGroups, dateRules, EXPENSES_HINT, expensesTable, fixCol, inMonth, NOT_PAID, notIn, quoted, Report, say,
-  Setup, startField, Table, type Col, type Line,
+  asOf, categoryLines, changeNote, changesTable, costGroups, dateRules, EXPENSES_HINT, expensesTable, fixCol, inMonth, NOT_PAID,
+  notIn, quoted, Report, say, Setup, startField, Table, todayField, type Col, type Line,
 } from "./blocks";
 import {
   calc, COLOR, day, FORMAT, input, licenceSheet, newWorkbook, onlyDates, protect, startSheet, text, type ExcelCheck, type Template,
@@ -18,6 +18,7 @@ const setup = new Setup(
   [
     { key: "name", label: "Business name", demo: "Baraka Cafe" },
     startField(),
+    todayField(day(2027, 2, 28)),
     { key: "target", label: "Food cost you aim for, out of the price", value: 0.35, format: "0%", kind: "amount" },
     { key: "stock", label: "Stock you had at the start, at cost (KES)", demo: 14_000, format: FORMAT.money, kind: "amount" },
   ],
@@ -54,11 +55,12 @@ const ingredients: Table = new Table("Ingredients", 150, [
 const menu: Table = new Table("Menu", 80, [
   { key: "dish", label: "Dish or drink", width: 28, kind: "text" },
   { key: "makes", label: "Portions its recipe makes", width: 13, kind: "count" },
-  { key: "price", label: "Price", width: 12, kind: "money" },
+  { key: "price", label: "First price", width: 12, kind: "money", note: changeNote },
+  { key: "now", label: "Price today", width: 12, kind: "calc", f: (r) => `IF(${menu.at("dish", r)}="",0,${asOf(changes, "price", menu.at("dish", r), setup.ref("today"), `N(${menu.at("price", r)})`)})` },
   { key: "pack", label: "Packaging for one", width: 12, kind: "money" },
   { key: "cost", label: "Food cost of one", width: 13, kind: "calc", bold: true, f: (r) => `IF(OR(${menu.at("dish", r)}="",N(${menu.at("makes", r)})=0),0,ROUND(SUMIFS(${recipes.all("cost")},${recipes.all("dish")},${menu.at("dish", r)})/${menu.at("makes", r)}+${menu.at("pack", r)},2))` },
-  { key: "share", label: "Food cost out of the price", width: 13, kind: "calc", format: "0.0%;-0.0%;", f: (r) => `IF(N(${menu.at("price", r)})=0,0,${menu.at("cost", r)}/${menu.at("price", r)})` },
-  { key: "profit", label: "Left from each one", width: 13, kind: "calc", f: (r) => `IF(${menu.at("cost", r)}=0,0,${menu.at("price", r)}-${menu.at("cost", r)})` },
+  { key: "share", label: "Food cost out of the price", width: 13, kind: "calc", format: "0.0%;-0.0%;", f: (r) => `IF(${menu.at("now", r)}=0,0,${menu.at("cost", r)}/${menu.at("now", r)})` },
+  { key: "profit", label: "Left from each one", width: 13, kind: "calc", f: (r) => `IF(${menu.at("cost", r)}=0,0,${menu.at("now", r)}-${menu.at("cost", r)})` },
   { key: "raise", label: "Price that meets your aim", width: 14, kind: "calc", f: (r) => `IF(OR(${menu.at("cost", r)}=0,${setup.ref("target")}=0),0,IF(${menu.at("share", r)}<=${setup.ref("target")},0,ROUNDUP(${menu.at("cost", r)}/${setup.ref("target")}/10,0)*10))` },
   { key: "sold", label: "Sold this year", width: 11, kind: "calc", format: FORMAT.count, f: (r) => `IF(${menu.at("dish", r)}="",0,SUMIFS(${sold.all("qty")},${sold.all("dish")},${menu.at("dish", r)}))` },
   { key: "made", label: "Left from all of them", width: 14, kind: "calc", f: (r) => `IF(${menu.at("dish", r)}="",0,SUMIFS(${sold.all("amount")},${sold.all("dish")},${menu.at("dish", r)})-${menu.at("sold", r)}*${menu.at("cost", r)})` },
@@ -70,6 +72,10 @@ const menu: Table = new Table("Menu", 80, [
     [`${menu.at("cost", r)}=${menu.at("pack", r)}+0`, "Add its recipe on Recipes"],
   ], 28),
 ]);
+
+const changes = changesTable(setup, {
+  label: "Dish or drink", list: () => menu.all("dish"), from: "Menu", values: [{ key: "price", label: "New price", kind: "money" }],
+});
 
 const recipes: Table = new Table("Recipes", 800, [
   { key: "dish", label: "Dish or drink", width: 28, kind: "pick", list: menu.all("dish"), help: "Add the dish on the Menu sheet first." },
@@ -89,7 +95,7 @@ const sold: Table = new Table("Dishes sold", 3_000, [
   { key: "dish", label: "Dish or drink", width: 28, kind: "pick", list: menu.all("dish"), help: "Add the dish on the Menu sheet first." },
   { key: "qty", label: "How many", width: 11, kind: "count" },
   { key: "price", label: "Price, only if different", width: 14, kind: "money" },
-  { key: "amount", label: "Amount (KES)", width: 14, kind: "calc", bold: true, f: (r) => `IF(OR(${sold.at("dish", r)}="",${sold.at("qty", r)}=""),0,ROUND(${sold.at("qty", r)}*IF(${sold.at("price", r)}<>"",${sold.at("price", r)},${menu.find(sold.at("dish", r), "dish", "price")}),2))` },
+  { key: "amount", label: "Amount (KES)", width: 14, kind: "calc", bold: true, f: (r) => `IF(OR(${sold.at("dish", r)}="",${sold.at("qty", r)}=""),0,ROUND(${sold.at("qty", r)}*IF(${sold.at("price", r)}<>"",${sold.at("price", r)},${asOf(changes, "price", sold.at("dish", r), sold.at("date", r), menu.find(sold.at("dish", r), "dish", "price"))}),2))` },
   { key: "cost", label: "Food cost, at today's prices", width: 15, kind: "calc", f: (r) => `IF(OR(${sold.at("dish", r)}="",${sold.at("qty", r)}=""),0,${sold.at("qty", r)}*${menu.find(sold.at("dish", r), "dish", "cost")})` },
   fixCol(() => sold, (r) => [
     ...dateRules(setup, sold, r),
@@ -130,17 +136,24 @@ const bought: Table = new Table("Stock bought", 1_500, [
   ]),
 ]);
 
-// Counted at the end of each month, and valued at the average price paid up to then.
+// Counted at the end of each month, and valued at the average price paid up to
+// then. Stock never bought in this file is valued at what it cost before, and
+// not at today's market price: that would change months already finished.
 const monthEnd = (m: number) => `EDATE(${setup.ref("start")},${m + 1})`;
 const upToEnd = (r: number, m: number, key: string) => `SUMIFS(${bought.all(key)},${bought.all("item")},${counts.at("name", r)},${bought.all("date")},"<"&${monthEnd(m)})`;
 const counts: Table = new Table("Stock count", ingredients.rows, [
   { key: "name", label: "Ingredient", width: 26, kind: "calc", format: "@", f: (r) => `Ingredients!${ingredients.at("name", r)}&""` },
   { key: "unit", label: "Count in", width: 11, kind: "calc", format: "@", f: (r) => `Ingredients!${ingredients.at("buy", r)}&""` },
+  { key: "first", label: "Cost of one when you began", width: 13, kind: "money" },
   ...Array.from({ length: 12 }, (_, m): Col => ({ key: `c${m}`, label: "", width: 10, kind: "count" })),
   ...Array.from({ length: 12 }, (_, m): Col => ({
     key: `w${m}`, label: "", width: 11, kind: "calc",
-    f: (r) => `IF(OR(${counts.at("name", r)}="",${counts.at(`c${m}`, r)}=""),0,ROUND(${counts.at(`c${m}`, r)}*IF(${upToEnd(r, m, "qty")}=0,Ingredients!${ingredients.at("price", r)}+0,${upToEnd(r, m, "cost")}/${upToEnd(r, m, "qty")}),2))`,
+    f: (r) => `IF(OR(${counts.at("name", r)}="",${counts.at(`c${m}`, r)}=""),0,ROUND(${counts.at(`c${m}`, r)}*IF(${upToEnd(r, m, "qty")}=0,${counts.at("first", r)}+0,${upToEnd(r, m, "cost")}/${upToEnd(r, m, "qty")}),2))`,
   })),
+  fixCol(() => counts, (r) => [
+    [`${counts.at("name", r)}=""`, "No ingredient on this line"],
+    [`SUMPRODUCT((${counts.at("c0", r)}:${counts.at("c11", r)}>0)*(${counts.at("w0", r)}:${counts.at("w11", r)}=0))>0`, "Add the cost of one when you began"],
+  ], 34),
 ]);
 
 const expenses = expensesTable(setup);
@@ -204,6 +217,7 @@ const demo = {
     { dish: "Beef stew with rice", makes: 5, price: 350, pack: 12 },
     { dish: "Milk tea", makes: 8, price: 50 },
   ] as Line[],
+  changes: [{ date: feb(1), item: "Milk tea", price: 55 }] as Line[],
   recipes: [
     { dish: "Chapati", item: "Wheat flour", qty: 1_000 }, { dish: "Chapati", item: "Cooking oil", qty: 120 },
     { dish: "Beef stew with rice", item: "Beef", qty: 1_000 }, { dish: "Beef stew with rice", item: "Rice, pishori", qty: 600 },
@@ -218,7 +232,7 @@ const demo = {
   takings: [
     { date: jan(8), cash: 6_900, mpesa: 12_300, apps: 2_350 },
     { date: jan(9), cash: 7_250, mpesa: 14_650, card: 1_100, apps: 2_450 },
-    { date: feb(5), cash: 8_200, mpesa: 17_900, apps: 2_600 },
+    { date: feb(5), cash: 8_200, mpesa: 18_500, apps: 2_600 },
   ] as Line[],
   bought: [
     { date: jan(7), from: "Marikiti market", item: "Beef", qty: 18, cost: 11_700, paid: "Cash" },
@@ -228,7 +242,7 @@ const demo = {
     { date: feb(4), from: "Marikiti market", item: "Beef", qty: 12, cost: 8_160, paid: "Cash" },
     { date: feb(4), from: "Dairy", item: "Milk", qty: 20, cost: 1_300, paid: "Cash" },
   ] as Line[],
-  counts: [{ c0: 40, c1: 25 }, { c0: 9, c1: 7 }, { c0: 4, c1: 5 }, { c0: 22, c1: 15 }, {}, {}, {}, { c0: 6, c1: 5 }, { c0: 10, c1: 9 }] as Line[],
+  counts: [{ first: 80, c0: 40, c1: 25 }, { first: 305, c0: 9, c1: 7 }, { c0: 4, c1: 5 }, { first: 200, c0: 22, c1: 15 }, {}, {}, {}, { first: 235, c0: 6, c1: 5 }, { first: 145, c0: 10, c1: 9 }] as Line[],
   expenses: [
     { date: jan(5), to: "Landlord", what: "January rent", cat: "Rent", etims: "0040020011", amount: 9_000, paid: "Bank" },
     { date: jan(31), to: "Gas supplier", what: "13 kg refill, 2", cat: "Gas and charcoal", amount: 6_400, paid: "M-Pesa" },
@@ -289,6 +303,24 @@ const checks: ExcelCheck[] = [
       { ...sold.cell("fix", 2), value: "Pick a dish from the Menu" }, { ...takings.cell("fix", 2), value: "This day is listed twice" },
     ],
   },
+  {
+    name: "counted stock that was never bought here uses its first cost, not today's price",
+    set: [{ ...counts.cell("c0", 2), value: 10 }],
+    expect: [{ ...counts.cell("w0", 2), value: 0 }, { ...counts.cell("fix", 2), value: "Add the cost of one when you began" }, { ...counts.cell("fix", 1), value: "" }],
+  },
+  {
+    name: "and a new market price leaves a finished month alone",
+    set: [{ ...counts.cell("first", 2), value: 100 }, { ...ingredients.cell("price", 2), value: 400 }],
+    expect: [{ ...counts.cell("w0", 2), value: 1_000 }, { ...counts.cell("fix", 2), value: "" }, { ...pl.cell("used", 0), value: 5_600 }],
+  },
+  {
+    name: "a new menu price starts on its day",
+    set: [
+      { ...setup.cell("today"), value: "2027-03-31" },
+      ...changes.type(1, { date: "2027-03-01", item: "Stew", price: 250 }), ...sold.type(3, { date: "2027-03-01", dish: "Stew", qty: 2 }),
+    ],
+    expect: [{ ...sold.cell("amount", 1), value: 10_000 }, { ...sold.cell("amount", 3), value: 500 }, { ...menu.cell("now", 1), value: 250 }],
+  },
 ];
 
 const add = <T,>(rows: T[], f: (x: T) => number) => rows.reduce((t, x) => t + f(x), 0);
@@ -299,7 +331,7 @@ const dishCost = (d: Line) => Math.round((add(demo.recipes.filter((x) => x.dish 
 const stockAt = (m: number) => add(demo.counts, (c) => {
   const i = demo.ingredients[demo.counts.indexOf(c)];
   const buys = demo.bought.filter((b) => b.item === i.name && mOf(b) <= m);
-  const price = buys.length ? add(buys, (b) => num(b.cost)) / add(buys, (b) => num(b.qty)) : num(i.price);
+  const price = buys.length ? add(buys, (b) => num(b.cost)) / add(buys, (b) => num(b.qty)) : num(c.first);
   return Math.round(num(c[`c${m}`]) * price * 100) / 100;
 });
 const demoChecks: ExcelCheck[] = [{
@@ -335,15 +367,16 @@ export const cafePack: Template = {
       steps: [
         "On the Setup sheet, type the first month of your year, your food cost aim and the value of your stock today.",
         "List what you cook with on Ingredients, with today's market price. Change the price whenever the market does, and every dish updates.",
-        "Add your dishes on Menu, then what goes in each one on Recipes. Menu shows which dishes cost too much for their price.",
+        "Add your dishes on Menu, then what goes in each one on Recipes. Menu shows which dishes cost too much for their price. When you change a dish's price, add a line on Price changes instead of typing over the first one.",
         "Every evening, add one line on Takings. Add the dishes sold too if you want to check the till against them.",
-        "Add what you buy on Stock bought. On the last day of the month, count your stock on Stock count.",
+        "Add what you buy on Stock bought. On the last day of the month, count your stock on Stock count. For stock you had before you began, type what one cost you then.",
         "Open Profit and loss. If you used much more than the recipes say, look for waste, big portions or theft.",
       ],
       sheets: [
         ["Setup", "Your food cost aim, shifts and cost categories."],
         ["Ingredients", `Market prices and the cost of each gram or piece. Room for ${ingredients.rows}.`],
         ["Menu", `Each dish's food cost, profit and the price it needs. Room for ${menu.rows}.`],
+        ["Price changes", "New menu prices, and the day each one starts."],
         ["Recipes", `What goes into each dish. Room for ${recipes.rows} lines.`],
         ["Takings", "Cash, M-Pesa, card and delivery apps for each day."],
         ["Dishes sold", `How many of each dish. Room for ${lines(sold)} lines.`],
@@ -368,12 +401,13 @@ export const cafePack: Template = {
     const mn = menu.draw(wb, { title: "Menu", hint: "What each dish costs you and leaves you. Costs come from Recipes.", data: data(demo.menu), freezeCol: 2 });
     say(mn, "B3", `"Dishes above your food cost aim of "&TEXT(${setup.ref("target")},"0.0%")&": "&SUMPRODUCT(--(${menu.all("raise")}>0))&"."`, { bold: true, color: COLOR.brand });
     await protect(mn);
+    await protect(changes.draw(wb, { title: "Price changes", hint: "One line each time a dish gets a new price. Dishes sold before that day keep the old one.", data: data(demo.changes) }));
     await protect(recipes.draw(wb, { title: "Recipes", hint: "One line for each ingredient in a dish, for the whole recipe and not one portion.", data: data(demo.recipes) }));
     await protect(takings.draw(wb, { title: "Takings", hint: "One line a day.", data: data(demo.takings) }));
-    await protect(sold.draw(wb, { title: "Dishes sold", hint: "One line a day for each dish. The price fills in from the Menu.", data: data(demo.sold) }));
+    await protect(sold.draw(wb, { title: "Dishes sold", hint: "One line a day for each dish. The price fills in from the Menu and Price changes.", data: data(demo.sold) }));
     await protect(bought.draw(wb, { title: "Stock bought", hint: "One line for each ingredient you buy, in the unit you buy it by.", data: data(demo.bought) }));
 
-    const sc = counts.draw(wb, { title: "Stock count", hint: "On the last day of the month, type how much of each ingredient is left. Type 0 for none.", data: data(demo.counts), freezeCol: 3 });
+    const sc = counts.draw(wb, { title: "Stock count", hint: "On the last day of the month, type how much of each ingredient is left. Type 0 for none.", data: data(demo.counts), freezeCol: 4 });
     for (let m = 0; m < 12; m++) {
       for (const [key, words] of [["c", "Counted, "], ["w", "Worth, "]] as const) {
         sc.getCell(`${counts.letter(`${key}${m}`)}4`).value = { formula: `"${words}"&TEXT(EDATE(${setup.ref("start")},${m}),"mmm")` } as never;
@@ -392,7 +426,7 @@ export const cafePack: Template = {
     await protect(ro);
 
     await protect(expenses.draw(wb, { title: "Expenses", hint: `${EXPENSES_HINT} Food goes on Stock bought.`, data: data(demo.expenses) }));
-    await protect(await pl.draw(wb, { title: "Profit and loss", hint: "Worked out from the other sheets. Nothing to type here.", start: setup.ref("start"), labelWidth: 44, tables: [ingredients, menu, recipes, takings, sold, bought, expenses] }));
+    await protect(await pl.draw(wb, { title: "Profit and loss", hint: "Worked out from the other sheets. Nothing to type here.", start: setup.ref("start"), labelWidth: 44, tables: [ingredients, menu, changes, recipes, takings, sold, bought, counts, expenses] }));
     await licenceSheet(wb, true);
     return wb;
   },

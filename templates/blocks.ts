@@ -5,7 +5,7 @@
 // checks and the drawing code all take their cell addresses from that
 // description, so moving a column can't leave a formula pointing at the old one.
 import {
-  addSheet, banner, calc, choose, COLOR, column, day, FORMAT, headers, input, onlyAmounts, onlyDates, protect, text,
+  addSheet, banner, calc, choose, COLOR, column, day, FORMAT, headers, input, onlyAmounts, onlyDates, onlyOnce, protect, text,
   warnWhenFilled, type CellValue, type Sheet, type Workbook,
 } from "./kit";
 
@@ -25,6 +25,8 @@ export interface Col {
   /** For "pick": a range, or options already quoted. */
   list?: string | (() => string);
   help?: string;
+  /** For an amount: a reminder that pops up when the cell is picked. */
+  note?: string;
   /** For "calc": the formula for row r. */
   f?: (r: number) => string;
   /** For a typed column: what the cell shows until someone types over it. */
@@ -62,6 +64,8 @@ export class Table {
   all(key: string): string { const c = this.letter(key); return `${sheetRef(this.sheet)}!$${c}$${this.first}:$${c}$${this.last}`; }
   /** The rows over row r. It starts at the heading so the first row has something to look at. */
   above(key: string, r: number): string { const c = this.letter(key); return `$${c}$${this.first - 1}:$${c}${r - 1}`; }
+  /** The rows under row r. It ends one past the table so the last row has something to look at. */
+  below(key: string, r: number): string { const c = this.letter(key); return `$${c}$${r + 1}:$${c}$${this.last + 1}`; }
   /** The first row down to row r. */
   upTo(key: string, r: number): string { const c = this.letter(key); return `$${c}$${this.first}:$${c}${r}`; }
   /** For checks. Line 1 is the first one. */
@@ -96,7 +100,7 @@ export class Table {
         }
       }
       if (c.kind === "date") onlyDates(ws, range);
-      if (c.kind === "money" || c.kind === "count") onlyAmounts(ws, range);
+      if (c.kind === "money" || c.kind === "count") onlyAmounts(ws, range, c.note);
       if (c.kind === "pick") choose(ws, range, typeof c.list === "function" ? c.list() : c.list!, c.help);
       if (c.warn) warnWhenFilled(ws, range, `${letter}${this.first}`);
       if (c.hidden) ws.getColumn(2 + i).hidden = true;
@@ -146,6 +150,9 @@ export interface List {
   extra?: { label: string; values: readonly CellValue[]; demo?: readonly CellValue[]; list?: string; format?: string; width?: number };
 }
 
+/** True when row r of a Setup column repeats a name between `first` and it. */
+export const repeats = (col: string, first: number, r: number): string => `COUNTIF(Setup!$${col}$${first}:$${col}$${r},Setup!$${col}$${r}&"")>1`;
+
 /** Names, dates, cost categories and drop-down lists, all on one sheet. */
 export class Setup {
   readonly sheet = "Setup";
@@ -169,6 +176,8 @@ export class Setup {
     throw new Error(`Setup has no group "${key}"`);
   }
   categories(): string { return `Setup!$F$${Setup.TOP}:$F$${Setup.TOP + this.groups.reduce((t, g) => t + g.rows, 0) - 1}`; }
+  /** Text for a formula that is true when a category repeats one over it. */
+  categoryRepeats(row: number): string { return repeats("F", Setup.TOP, row); }
   groupRange(key: string): string { const rows = this.groupRows(key); return `Setup!$F$${rows[0]}:$F$${rows.at(-1)}`; }
 
   private listCol(key: string): number {
@@ -189,6 +198,10 @@ export class Setup {
     const c = column(this.listCol(key) + 1);
     return `Setup!$${c}$${Setup.TOP}:$${c}$${Setup.TOP + l.rows - 1}`;
   }
+  /** Text for a formula that is true when line i of a list repeats a line over it. */
+  listRepeats(key: string, i: number): string { const c = column(this.listCol(key)); return repeats(c, Setup.TOP, Setup.TOP + i); }
+  /** The name on line i, or nothing if it repeats a line over it: a report adds up by name, so it would count twice. */
+  listName(key: string, i: number): string { return `IF(${this.listRepeats(key, i)},"",${this.listItem(key, i)}&"")`; }
   listItem(key: string, i: number): string { return `Setup!$${column(this.listCol(key))}$${Setup.TOP + i}`; }
   listItemExtra(key: string, i: number): string { return `Setup!$${column(this.listCol(key) + 1)}$${Setup.TOP + i}`; }
   listCell(key: string, i: number): { sheet: string; cell: string } { return { sheet: this.sheet, cell: `${column(this.listCol(key))}${Setup.TOP + i}` }; }
@@ -225,6 +238,7 @@ export class Setup {
           input(ws, `F${r}`, g.names[i] ?? null);
         });
       }
+      onlyOnce(ws, "F", Setup.TOP, Setup.TOP + this.groups.reduce((t, g) => t + g.rows, 0) - 1);
     }
     for (const l of this.lists) {
       const c = this.listCol(l.key);
@@ -235,6 +249,7 @@ export class Setup {
         input(ws, `${column(c)}${Setup.TOP + i}`, names[i] ?? null);
         if (l.extra) input(ws, `${column(c + 1)}${Setup.TOP + i}`, extras[i] ?? null, l.extra.format);
       }
+      onlyOnce(ws, column(c), Setup.TOP, Setup.TOP + l.rows - 1);
       if (l.extra?.list) choose(ws, `${column(c + 1)}${Setup.TOP}:${column(c + 1)}${Setup.TOP + l.rows - 1}`, l.extra.list);
     }
     await protect(ws);
@@ -257,7 +272,8 @@ export const costGroups = (running: readonly string[] = RUNNING_COSTS): Group[] 
   { key: "other", label: "Not a cost", rows: 6, names: NOT_COSTS },
 ];
 
-export function expensesTable(setup: Setup, o: { rows?: number; extra?: Col[] } = {}): Table {
+/** `later` asks when an unpaid cost was paid, for a pack that checks the till each day. */
+export function expensesTable(setup: Setup, o: { rows?: number; extra?: Col[]; later?: boolean } = {}): Table {
   const t: Table = new Table("Expenses", o.rows ?? 1_000, [
     { key: "date", label: "Date", width: 14, kind: "date" },
     { key: "to", label: "Paid to", width: 26, kind: "text" },
@@ -267,6 +283,7 @@ export function expensesTable(setup: Setup, o: { rows?: number; extra?: Col[] } 
     { key: "etims", label: "eTIMS invoice no.", width: 18, kind: "code" },
     { key: "amount", label: "Amount (KES)", width: 15, kind: "money" },
     { key: "paid", label: "Paid by", width: 14, kind: "pick", list: quoted([...PAID_BY, NOT_PAID]) },
+    ...(o.later ? laterCols(PAID_BY) : []),
     fixCol(() => t, (r) => [
       [`${t.at("date", r)}=""`, "Add the date"],
       [setup.outsideYear(t.at("date", r)), "Date is outside your year"],
@@ -274,12 +291,31 @@ export function expensesTable(setup: Setup, o: { rows?: number; extra?: Col[] } 
       [notIn(setup.categories(), t.at("cat", r)), "Category not on Setup"],
       [`${t.at("amount", r)}=""`, "Add the amount"],
       [`${t.at("paid", r)}=""`, "Pick how it was paid"],
+      ...(o.later ? laterRules(t, r, "paid") : []),
     ]),
     // Zero for a line that isn't a cost, such as money the owner took out.
     workingCol("cost", (r) => `IF(${notIn(setup.groupRange("running"), t.at("cat", r))},0,N(${t.at("amount", r)}))`),
   ]);
   return t;
 }
+
+/**
+ * For a line marked "Not paid yet": the day the money moved in the end. Changing
+ * "Not paid yet" to Cash instead would put it in the till on the first day.
+ */
+export const laterCols = (ways: readonly string[]): Col[] => [
+  { key: "laterOn", label: "If paid later, the date", width: 14, kind: "date" },
+  { key: "laterBy", label: "Paid later by", width: 13, kind: "pick", list: quoted(ways) },
+];
+export const laterRules = (t: Table, r: number, how: string): [string, string][] => [
+  [`AND(${t.at("laterOn", r)}&${t.at("laterBy", r)}<>"",${t.at(how, r)}<>"${NOT_PAID}")`, `Paid later is for ${NOT_PAID}`],
+  [`(${t.at("laterOn", r)}="")<>(${t.at("laterBy", r)}="")`, "Add the later date and how"],
+  [`AND(${t.at("laterOn", r)}<>"",${t.at("laterOn", r)}<${t.at("date", r)})`, "Paid later is before the date"],
+];
+/** What was paid later, on the day in `date` and in the way in `way`. */
+export const paidLater = (t: Table, amount: string, how: string, date: string, way: string): string =>
+  `SUMIFS(${t.all(amount)},${t.all(how)},"${NOT_PAID}",${t.all("laterOn")},${date},${t.all("laterBy")},${way})`;
+
 export const EXPENSES_HINT = "One line for each cost. Write the eTIMS invoice number whenever you get one.";
 
 // --- Monthly reports ------------------------------------------------------------
@@ -357,11 +393,11 @@ export const dateRules = (setup: Setup, t: Table, r: number, key = "date"): [str
 /** The lines of `t` dated in the month at the top of column m. */
 export const inMonth = (t: Table, m: string, key = "date"): string => `${t.all(key)},">="&${m}$5,${t.all(key)},"<"&EDATE(${m}$5,1)`;
 
-/** One report line for each category in a Setup group. */
+/** One report line for each category in a Setup group. A name used twice counts in its first line only. */
 export function categoryLines(setup: Setup, group: string, expenses: Table): ReportLine[] {
   return setup.groupRows(group).map((row, i) => {
     const c = `Setup!$F$${row}`;
-    return { key: `${group}${i}`, label: "", labelRef: c, f: (m) => `IF(${c}="",0,SUMIFS(${expenses.all("amount")},${expenses.all("cat")},${c},${inMonth(expenses, m)}))` };
+    return { key: `${group}${i}`, label: "", labelRef: c, f: (m) => `IF(OR(${c}="",${setup.categoryRepeats(row)}),0,SUMIFS(${expenses.all("amount")},${expenses.all("cat")},${c},${inMonth(expenses, m)}))` };
   });
 }
 
@@ -377,27 +413,103 @@ export function say(ws: Sheet, ref: string, formula: string, o: { bold?: boolean
   calc(ws, ref, formula, "@", { bold: o.bold, color: o.color ?? COLOR.muted }).border = {};
 }
 
+// --- Prices that change -------------------------------------------------------------
+
+/**
+ * One line for each change of price, or of pack size, with the day it starts. A
+ * sale takes the value that held on its own date, so a change never rewrites it.
+ * An empty value in a line means that one stays as it was.
+ */
+export function changesTable(setup: Setup, o: { label: string; list: () => string; from: string; values: Pick<Col, "key" | "label" | "kind">[] }): Table {
+  const t: Table = new Table("Price changes", 500, [
+    { key: "date", label: "From this day", width: 14, kind: "date" },
+    { key: "item", label: o.label, width: 38, kind: "pick", list: o.list, help: `Add it on the ${o.from} sheet first.` },
+    ...o.values.map((v): Col => ({ width: 17, ...v })),
+    fixCol(() => t, (r) => [
+      ...dateRules(setup, t, r),
+      [notIn(o.list(), t.at("item", r)), `Pick from ${o.from}`],
+      [`COUNT(${o.values.map((v) => t.at(v.key, r)).join(",")})=0`, "Add what changed"],
+    ]),
+    workingCol("when", (r) => `N(${t.at("date", r)})`),
+    // The day the next change of the same thing starts. Of two on one day, the lower line counts.
+    ...o.values.map(({ key }) => workingCol(`${key}Until`, (r) =>
+      `IF(OR(${t.at(key, r)}="",${t.at("when", r)}=0),0,IF(COUNTIFS(${t.below("item", r)},${t.at("item", r)},${t.below("when", r)},${t.at("when", r)},${t.below(key, r)},"<>")>0,${t.at("when", r)},100000-SUMPRODUCT(MAX((${t.all("item")}=${t.at("item", r)})*(${t.all("when")}>${t.at("when", r)})*(${t.all(key)}<>"")*(100000-${t.all("when")})))))`)),
+  ]);
+  return t;
+}
+/** What `key` was for `item` on `date`, or `start` if it hadn't changed by then. */
+export function asOf(changes: Table, key: string, item: string, date: string, start: string): string {
+  const held = `${changes.all("item")},${item},${changes.all("when")},"<="&N(${date}),${changes.all(`${key}Until`)},">"&N(${date})`;
+  return `IF(COUNTIFS(${held})=0,${start},SUMIFS(${changes.all(key)},${held}))`;
+}
+/** Pops up on a starting price. */
+export const changeNote = "If this changes later, don't type over it: past lines would change too. Add a line on Price changes, with the day it starts.";
+
 // --- Batches and expiry -------------------------------------------------------------
 
 export const workingCol = (key: string, f: (r: number) => string): Col => ({ key, label: "Working", width: 10, kind: "calc", format: FORMAT.count, hidden: true, f });
 
-/**
- * For a table whose lines bring stock in, with "item", "expiry" and "units":
- * what is left of each batch if the earliest expiry is always used first.
- * `gone` is the formula for everything that has left, for the item on row r.
- */
-export function batchCols(table: () => Table, gone: (r: number) => string, today: string, alertDays: string): { remain: Col; hidden: Col[] } {
+/** For a table whose lines bring stock in: what came of the same item before, by date and then by line. */
+export function arrivalCols(table: () => Table): Col[] {
   const at = (k: string, r: number) => table().at(k, r);
   const all = (k: string) => table().all(k);
   const above = (k: string, r: number) => table().above(k, r);
+  return [
+    // Zero when the date is empty. An empty cell would match nothing.
+    workingCol("when", (r) => `N(${at("date", r)})`),
+    workingCol("before", (r) => `IF(${at("item", r)}="",0,SUMIFS(${all("units")},${all("item")},${at("item", r)},${all("when")},"<"&${at("when", r)})+SUMIFS(${above("units", r)},${above("item", r)},${at("item", r)},${above("when", r)},${at("when", r)}))`),
+  ];
+}
+
+/** Deliveries of one item that a batch's formula can look back over: about two a week for a year. */
+const ARRIVALS = 100;
+/** Most items come once a month or less. Looking back over fewer keeps a full file quick to type in. */
+const FEW = 12;
+const NO_EXPIRY = 9e11;
+
+/**
+ * For a table whose lines bring stock in, with "date", "item", "expiry" and
+ * "units": what is left of each batch if the earliest expiry is always used
+ * first, out of what was on the shelf at the time.
+ *
+ * Take a batch and all that expire before it. They are always used first, so
+ * what is left of them ("held") is what came less what went. But when they had
+ * run out, what went came from other batches, and a later delivery must not be
+ * charged for it. So add back the most that had ever gone beyond what had come
+ * ("extra"). The batch's own share is what is held up to it, less what is held
+ * by those that expire before it.
+ */
+export function batchCols(table: () => Table, gone: { all: (r: number) => string; before: (r: number, day: string) => string }, today: string, alertDays: string): { remain: Col; hidden: Col[]; rules: (r: number) => [string, string][] } {
+  const at = (k: string, r: number) => table().at(k, r);
+  const all = (k: string) => table().all(k);
+  const above = (k: string, r: number) => table().above(k, r);
+  const same = (r: number) => `${all("item")},${at("item", r)}`;
+  const upToMine = (r: number) => `${same(r)},${all("key")},"<="&${at("key", r)}`;
+  const extra = (r: number, deliveries: number) => {
+    const each = `{${Array.from({ length: deliveries }, (_, i) => i + 1).join(",")}}`;
+    return `SUMPRODUCT(MAX(SUMIFS(${all("goneBy")},${same(r)},${all("nth")},${each})-SUMIFS(${all("units")},${upToMine(r)},${all("nth")},"<"&${each})))`;
+  };
   return {
     remain: {
       key: "remain", label: "Still in stock", width: 11, kind: "calc", format: FORMAT.count, bold: true,
-      f: (r) => `IF(OR(${at("units", r)}=0,${at("expiry", r)}=""),0,MAX(0,MIN(${at("units", r)},SUMIFS(${all("units")},${all("item")},${at("item", r)},${all("expiry")},"<"&${at("expiry", r)})+SUMIFS(${above("units", r)},${above("item", r)},${at("item", r)},${above("expiry", r)},${at("expiry", r)})+${at("units", r)}-${gone(r)})))`,
+      f: (r) => `IF(OR(${at("units", r)}=0,${at("expiry", r)}=""),0,ROUND(${at("held", r)}-SUMPRODUCT(MAX((${all("item")}=${at("item", r)})*(${all("key")}<${at("key", r)})*${all("held")})),4))`,
     },
     hidden: [
+      ...arrivalCols(table),
+      // The order they came in: 1 is the item's first delivery.
+      workingCol("nth", (r) => `IF(${at("units", r)}=0,0,1+COUNTIFS(${same(r)},${all("when")},"<"&${at("when", r)},${all("units")},">0")+COUNTIFS(${above("item", r)},${at("item", r)},${above("when", r)},${at("when", r)},${above("units", r)},">0"))`),
+      workingCol("goneBy", (r) => `IF(${at("units", r)}=0,0,${gone.before(r, at("when", r))})`),
+      // The order they expire in. The line number settles a tie.
+      workingCol("key", (r) => `IF(${at("units", r)}=0,0,IF(${at("expiry", r)}="",${NO_EXPIRY},${at("expiry", r)}*10000+ROW()))`),
+      // 1 when something that came before expires after. Without one, nothing needs adding back.
+      workingCol("jumps", (r) => `IF(${at("units", r)}=0,0,IF(COUNTIFS(${same(r)},${all("nth")},"<"&${at("nth", r)},${all("key")},">"&${at("key", r)})>0,1,0))`),
+      workingCol("held", (r) => `IF(${at("units", r)}=0,0,MAX(0,SUMIFS(${all("units")},${upToMine(r)})-${gone.all(r)}+IF(SUMIFS(${all("jumps")},${upToMine(r)})=0,0,IF(COUNTIFS(${same(r)},${all("nth")},">${FEW}")=0,${extra(r, FEW)},${extra(r, ARRIVALS)}))))`),
       workingCol("soon", (r) => `IF(${at("remain", r)}=0,0,IF(${at("expiry", r)}<=${today}+${alertDays},1,0))`),
       workingCol("rank", (r) => `IF(${at("soon", r)}=0,0,1+SUMIFS(${all("soon")},${all("expiry")},"<"&${at("expiry", r)})+SUMIFS(${above("soon", r)},${above("expiry", r)},${at("expiry", r)}))`),
+    ],
+    rules: (r) => [
+      [`${at("goneBy", r)}>${at("before", r)}`, "Used before it came? Check dates"],
+      [`${at("nth", r)}>${ARRIVALS}`, `Over ${ARRIVALS} deliveries of this item`],
     ],
   };
 }
