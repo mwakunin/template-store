@@ -1,0 +1,36 @@
+import { z } from "zod";
+
+// Settings are read when first used, not at import, so `next build` works
+// without secrets.
+const schema = z.object({
+  DATABASE_URL: z.string().min(1),
+  /** Public address of the site, used in emailed links. */
+  APP_URL: z.url().transform((u) => u.replace(/\/$/, "")),
+  /** Signs nothing public; used to hash visitor addresses for rate limits. */
+  APP_SECRET: z.string().min(32),
+  MPESA_ENV: z.enum(["fake", "sandbox", "production"]),
+  MPESA_CALLBACK_SECRET: z.string().min(16),
+  CRON_SECRET: z.string().min(16),
+  /** The number shown to a buyer whose prompt fails. */
+  MPESA_TILL_DISPLAY: z.string().optional(),
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().optional(),
+  OWNER_EMAIL: z.string().optional(),
+}).superRefine((e, ctx) => {
+  if (process.env.NODE_ENV !== "production") return;
+  // The fake M-Pesa hands out paid files for nothing.
+  if (e.MPESA_ENV === "fake") ctx.addIssue({ code: "custom", path: ["MPESA_ENV"], message: "must not be fake in production" });
+  if (!e.RESEND_API_KEY || !e.EMAIL_FROM) ctx.addIssue({ code: "custom", path: ["RESEND_API_KEY"], message: "RESEND_API_KEY and EMAIL_FROM are required in production" });
+});
+
+let cached: z.infer<typeof schema> | undefined;
+export function env() {
+  if (cached) return cached;
+  // An empty line in .env.local means "not set".
+  const parsed = schema.safeParse(Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== "")));
+  if (!parsed.success) {
+    throw new Error(`Settings problem: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`);
+  }
+  cached = parsed.data;
+  return cached;
+}

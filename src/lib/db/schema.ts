@@ -1,0 +1,61 @@
+import { sql } from "drizzle-orm";
+import { boolean, check, index, integer, pgTable, serial, text, timestamp, uuid } from "drizzle-orm/pg-core";
+
+const at = (name: string) => timestamp(name, { withTimezone: true });
+
+/** One row per checkout or free download. Never deleted. */
+export const orders = pgTable("orders", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  number: serial("number").notNull().unique(),
+  /** Random and unguessable: whoever holds it can see the order and download the file. */
+  token: text("token").notNull().unique(),
+  slug: text("slug").notNull(),
+  /** Name, price and version as they were on the day. */
+  productName: text("product_name").notNull(),
+  version: text("version").notNull(),
+  amountCents: integer("amount_cents").notNull(),
+  email: text("email").notNull(),
+  phone: text("phone"),
+  wantsNews: boolean("wants_news").notNull().default(false),
+  status: text("status").$type<"pending" | "paid">().notNull().default("pending"),
+  /** The M-Pesa code, once Safaricom or the owner has confirmed the money. */
+  mpesaReceipt: text("mpesa_receipt").unique(),
+  /** A code the buyer typed after paying the till by hand. Not proof of payment. */
+  claimedCode: text("claimed_code"),
+  paidAt: at("paid_at"),
+  downloadsLeft: integer("downloads_left").notNull().default(0),
+  linkExpiresAt: at("link_expires_at"),
+  visitorHash: text("visitor_hash").notNull(),
+  createdAt: at("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("orders_email_idx").on(t.email),
+  index("orders_visitor_idx").on(t.visitorHash, t.createdAt),
+  check("orders_status_check", sql`${t.status} in ('pending', 'paid')`),
+  check("orders_amount_check", sql`${t.amountCents} >= 0 and ${t.amountCents} % 100 = 0`),
+  check("orders_downloads_check", sql`${t.downloadsLeft} >= 0`),
+  check("orders_paid_check", sql`(${t.status} = 'paid') = (${t.paidAt} is not null)`),
+]);
+
+/** One row per M-Pesa prompt. An order can have several if the first ones fail. */
+export const payments = pgTable("payments", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  orderId: uuid("order_id").notNull().references(() => orders.id),
+  phone: text("phone").notNull(),
+  amountCents: integer("amount_cents").notNull(),
+  /** Set once Safaricom accepts the prompt. */
+  checkoutRequestId: text("checkout_request_id").unique(),
+  status: text("status").$type<"pending" | "paid" | "cancelled" | "failed">().notNull().default("pending"),
+  resultCode: integer("result_code"),
+  resultText: text("result_text"),
+  mpesaReceipt: text("mpesa_receipt"),
+  createdAt: at("created_at").notNull().defaultNow(),
+  settledAt: at("settled_at"),
+}, (t) => [
+  index("payments_order_idx").on(t.orderId),
+  index("payments_phone_idx").on(t.phone, t.createdAt),
+  index("payments_pending_idx").on(t.createdAt).where(sql`${t.status} = 'pending'`),
+  check("payments_status_check", sql`${t.status} in ('pending', 'paid', 'cancelled', 'failed')`),
+]);
+
+export type Order = typeof orders.$inferSelect;
+export type Payment = typeof payments.$inferSelect;
