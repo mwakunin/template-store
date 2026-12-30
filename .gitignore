@@ -1,0 +1,11 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+# Raw generator output, before Excel has calculated and checked it.
+templates/out/
+# The files buyers pay for. Never commit them: this repository is public.
+private/

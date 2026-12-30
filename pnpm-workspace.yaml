@@ -1,0 +1,8 @@
+# esbuild fetches its platform binary at install and tsx needs it.
+# sharp and unrs-resolver work from their prebuilt packages here.
+allowBuilds:
+  esbuild: true
+  sharp: false
+  unrs-resolver: false
+minimumReleaseAgeExclude:
+  - tsx@4.23.18
