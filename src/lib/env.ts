@@ -18,6 +18,8 @@ const schema = z.object({
   OWNER_EMAIL: z.string().optional(),
 }).superRefine((e, ctx) => {
   if (process.env.NODE_ENV !== "production") return;
+  // Safaricom's callbacks and the emailed links both go to this address.
+  if (!e.APP_URL.startsWith("https://")) ctx.addIssue({ code: "custom", path: ["APP_URL"], message: "must be the site's public https:// address in production" });
   // The fake M-Pesa hands out paid files for nothing.
   if (e.MPESA_ENV === "fake") ctx.addIssue({ code: "custom", path: ["MPESA_ENV"], message: "must not be fake in production" });
   if (!e.RESEND_API_KEY || !e.EMAIL_FROM) ctx.addIssue({ code: "custom", path: ["RESEND_API_KEY"], message: "RESEND_API_KEY and EMAIL_FROM are required in production" });

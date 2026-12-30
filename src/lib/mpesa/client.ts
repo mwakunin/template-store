@@ -10,7 +10,10 @@ export type Outcome =
   /** Still on the buyer's phone, or Safaricom could not say. Ask again later. */
   | { state: "unknown" };
 
-export interface PromptRequest { phone: string; amountCents: number; reference: string; description: string }
+/** Certain that no prompt was sent. Any other error leaves that open. */
+export class PromptRefused extends Error {}
+
+export interface PromptRequest { paymentId: string; phone: string; amountCents: number; reference: string; description: string }
 
 export interface Mpesa {
   prompt(request: PromptRequest): Promise<{ checkoutRequestId: string }>;
@@ -50,10 +53,10 @@ async function accessToken(): Promise<string> {
   return token.value;
 }
 
-async function post(path: string, body: object): Promise<Record<string, string>> {
+async function post(path: string, body: object, bearer: string): Promise<Record<string, string>> {
   const res = await fetch(`${base()}${path}`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${await accessToken()}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
     body: JSON.stringify(body), cache: "no-store", signal: AbortSignal.timeout(20_000),
   });
   return (await res.json()) as Record<string, string>;
@@ -67,27 +70,36 @@ function signed() {
 }
 
 const daraja: Mpesa = {
-  async prompt({ phone, amountCents, reference, description }) {
+  async prompt({ paymentId, phone, amountCents, reference, description }) {
     // A till has two numbers: the till itself, and the store number that signs the request.
     const till = process.env.MPESA_TILL;
-    const data = await post("/mpesa/stkpush/v1/processrequest", {
-      ...signed(),
-      TransactionType: till ? "CustomerBuyGoodsOnline" : "CustomerPayBillOnline",
-      Amount: amountCents / 100,
-      PartyA: phone,
-      PartyB: till || setting("MPESA_SHORTCODE"),
-      PhoneNumber: phone,
-      CallBackURL: callbackUrl(),
-      AccountReference: reference.slice(0, 12),
-      TransactionDesc: description.slice(0, 13),
-    });
-    if (data.ResponseCode !== "0" || !data.CheckoutRequestID) {
-      throw new Error(`M-Pesa refused the prompt: ${data.errorMessage ?? data.ResponseDescription ?? "no reason given"}`);
+    let body: object, bearer: string;
+    try {
+      body = {
+        ...signed(),
+        TransactionType: till ? "CustomerBuyGoodsOnline" : "CustomerPayBillOnline",
+        Amount: amountCents / 100,
+        PartyA: phone,
+        PartyB: till || setting("MPESA_SHORTCODE"),
+        PhoneNumber: phone,
+        CallBackURL: callbackUrl(paymentId),
+        AccountReference: reference.slice(0, 12),
+        TransactionDesc: description.slice(0, 13),
+      };
+      bearer = await accessToken();
+    } catch (error) {
+      throw new PromptRefused("The prompt was never asked for", { cause: error });
     }
+    // From here a timeout proves nothing: the prompt may be on the buyer's phone.
+    const data = await post("/mpesa/stkpush/v1/processrequest", body, bearer);
+    if (data.errorCode || (data.ResponseCode !== undefined && String(data.ResponseCode) !== "0")) {
+      throw new PromptRefused(`M-Pesa refused the prompt: ${data.errorMessage ?? data.ResponseDescription ?? "no reason given"}`);
+    }
+    if (!data.CheckoutRequestID) throw new Error("M-Pesa's answer to the prompt made no sense");
     return { checkoutRequestId: data.CheckoutRequestID };
   },
   async query(checkoutRequestId) {
-    const data = await post("/mpesa/stkpushquery/v1/query", { ...signed(), CheckoutRequestID: checkoutRequestId });
+    const data = await post("/mpesa/stkpushquery/v1/query", { ...signed(), CheckoutRequestID: checkoutRequestId }, await accessToken());
     // While the prompt is open Daraja answers with an error and no ResultCode.
     return data.ResultCode === undefined ? { state: "unknown" } : outcomeFor(Number(data.ResultCode), data.ResultDesc ?? "");
   },

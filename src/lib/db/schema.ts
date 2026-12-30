@@ -22,9 +22,13 @@ export const orders = pgTable("orders", {
   mpesaReceipt: text("mpesa_receipt").unique(),
   /** A code the buyer typed after paying the till by hand. Not proof of payment. */
   claimedCode: text("claimed_code"),
+  /** How many codes they have sent. Each one emails the owner, so it is capped. */
+  claims: integer("claims").notNull().default(0),
   paidAt: at("paid_at"),
   downloadsLeft: integer("downloads_left").notNull().default(0),
   linkExpiresAt: at("link_expires_at"),
+  /** When the links were last emailed. Empty if that email failed. */
+  linksEmailedAt: at("links_emailed_at"),
   visitorHash: text("visitor_hash").notNull(),
   createdAt: at("created_at").notNull().defaultNow(),
 }, (t) => [
@@ -42,12 +46,16 @@ export const payments = pgTable("payments", {
   orderId: uuid("order_id").notNull().references(() => orders.id),
   phone: text("phone").notNull(),
   amountCents: integer("amount_cents").notNull(),
-  /** Set once Safaricom accepts the prompt. */
+  /** Set once Safaricom accepts the prompt. Empty if its answer never reached us. */
   checkoutRequestId: text("checkout_request_id").unique(),
   status: text("status").$type<"pending" | "paid" | "cancelled" | "failed">().notNull().default("pending"),
   resultCode: integer("result_code"),
   resultText: text("result_text"),
   mpesaReceipt: text("mpesa_receipt"),
+  /** What Safaricom said was paid, when that is not the price. Only the right amount or the owner opens the order after this. */
+  reportedCents: integer("reported_cents"),
+  /** When the sweep last asked about it. */
+  checkedAt: at("checked_at"),
   createdAt: at("created_at").notNull().defaultNow(),
   settledAt: at("settled_at"),
 }, (t) => [

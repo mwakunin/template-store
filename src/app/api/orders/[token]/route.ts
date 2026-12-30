@@ -1,8 +1,8 @@
 import { answer } from "@/lib/http";
-import { orderState, StoreError } from "@/lib/orders";
+import { downloadsOpen, orderState, StoreError } from "@/lib/orders";
 
 export const GET = (_: Request, { params }: { params: Promise<{ token: string }> }) => answer(async () => {
   const found = await orderState((await params).token);
   if (!found) throw new StoreError("We could not find that order.", 404);
-  return Response.json({ state: found.state, downloadsLeft: found.order.downloadsLeft }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ state: found.state, downloadsLeft: downloadsOpen(found.order) }, { headers: { "Cache-Control": "no-store" } });
 });

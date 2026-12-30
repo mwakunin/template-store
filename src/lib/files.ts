@@ -11,9 +11,16 @@ const UPDATE_DAYS = 365;
 export const onSale = (product: Product): Promise<boolean> =>
   access(path.join(/*turbopackIgnore: true*/ folder(), fileName(product))).then(() => true, () => false);
 
-/** Buyers get the newest version for a year, then keep the one they last had a right to. */
-export async function readTemplate(product: Product, order: Pick<Order, "version" | "createdAt">): Promise<{ name: string; data: Buffer }> {
-  const updated = Date.now() - order.createdAt.getTime() < UPDATE_DAYS * 86_400_000;
-  const name = fileName({ slug: product.slug, version: updated ? product.version : order.version });
+type Bought = Pick<Order, "version" | "createdAt">;
+
+/** Buyers get every version released in the year after they ordered, and keep the last of them for good. */
+export function versionFor(product: Product, order: Bought): string {
+  const until = order.createdAt.getTime() + UPDATE_DAYS * 86_400_000;
+  const theirs = [...(product.earlier ?? []), product].filter((release) => Date.parse(release.updatedOn) <= until);
+  return theirs.at(-1)?.version ?? order.version;
+}
+
+export async function readTemplate(product: Product, order: Bought): Promise<{ name: string; data: Buffer }> {
+  const name = fileName({ slug: product.slug, version: versionFor(product, order) });
   return { name, data: await readFile(path.join(/*turbopackIgnore: true*/ folder(), name)) };
 }

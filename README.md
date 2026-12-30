@@ -56,9 +56,11 @@ setup sheet and monthly report the bigger ones are made of), add it to
 `templates/index.ts` and `src/lib/catalog.ts`, give it a test file like the others,
 and run `pnpm templates`.
 
-**When a tax rate changes:** edit `templates/rates.ts`, raise the version of the
-templates that use it in `src/lib/catalog.ts`, and run `pnpm templates`. Buyers from
-the last 12 months get the new version from "Get my downloads".
+**When a tax rate changes:** edit `templates/rates.ts`. In `src/lib/catalog.ts`, copy
+the old `version` and `updatedOn` of each template that uses it into `earlier`, then
+raise them. Run `pnpm templates`. Buyers from the last 12 months get the new version
+from "Get my downloads". Older buyers keep theirs, so never delete old files from
+`private/templates`.
 
 ## Looking after orders
 
@@ -71,6 +73,7 @@ pnpm --silent orders csv > sales.csv        # paid sales, for issuing eTIMS invo
 ## Before selling for real
 
 - [ ] Pick a name, and set the support email and WhatsApp number.
+- [ ] Set `APP_URL` to the site's public `https://` address. Download emails and Safaricom's payment messages both go there, so the store won't start in production without it.
 - [ ] Get a till, a Daraja app and Safaricom's go-live approval. Set `MPESA_ENV=production` and the M-Pesa keys.
 - [ ] Set up Resend with your own domain. The store won't start in production without it.
 - [ ] Have a scheduler call `POST /api/cron/sweep` every 5 minutes, with `Authorization: Bearer <CRON_SECRET>`. It finds payments whose confirmation got lost.
