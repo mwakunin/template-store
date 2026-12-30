@@ -1,0 +1,107 @@
+// The only place statutory rates live. When one changes, edit it here, bump the
+// version of the templates that use it (src/lib/catalog.ts), and run
+// `pnpm templates`: every sheet is rebuilt and checked again.
+
+/** Kenyan monthly payroll rules for pay dates up to `validTo`. Amounts in KES. */
+export const PAYE_RATES = {
+  checkedOn: "30 December 2026",
+  /** NSSF limits normally change each February; the 2027 ones are not published. */
+  validTo: new Date(Date.UTC(2027, 0, 31)),
+  bands: [
+    { from: 0, upTo: 24_000, rate: 0.1 },
+    { from: 24_000, upTo: 32_333, rate: 0.25 },
+    { from: 32_333, upTo: 500_000, rate: 0.3 },
+    { from: 500_000, upTo: 800_000, rate: 0.325 },
+    { from: 800_000, upTo: null, rate: 0.35 },
+  ],
+  personalRelief: 2_400,
+  insuranceReliefRate: 0.15,
+  insuranceReliefCap: 5_000,
+  nssfRate: 0.06,
+  nssfLowerLimit: 9_000,
+  nssfUpperLimit: 108_000,
+  shifRate: 0.0275,
+  /** Widely reported, not yet seen in an official SHA document. */
+  shifMinimum: 300,
+  housingLevyRate: 0.015,
+  pensionCap: 30_000,
+  /** KRA P9 form, columns E1 to E3: lowest of 30% of basic pay, actual, 30,000. */
+  pensionShareOfBasic: 0.3,
+  mortgageInterestCap: 30_000,
+  medicalFundCap: 15_000,
+  /** KES a month for each employee, paid by the employer. KRA's guide to the simplified PAYE return. */
+  nitaLevy: 50,
+} as const;
+
+export const VAT_RATE = 0.16;
+
+/** Monthly rental income tax, from KRA's 2026/27 brochure. Homes only, resident landlords only. */
+export const RENTAL_RATES = {
+  tax: 0.075,
+  /** Housing levy on rent received. */
+  housingLevy: 0.015,
+  /** The tax applies when a year's rent is above the first and not above the second. */
+  yearFrom: 288_000,
+  yearTo: 15_000_000,
+  /** Return and payment are due by this day of the next month. */
+  dueDay: 20,
+} as const;
+
+export interface PayInputs {
+  basic: number;
+  allowances: number;
+  pension: number;
+  insurance: number;
+  mortgageInterest: number;
+  medicalFund: number;
+}
+
+export interface PayResult {
+  gross: number;
+  nssf: number;
+  shif: number;
+  housingLevy: number;
+  taxable: number;
+  paye: number;
+  net: number;
+  employerCost: number;
+}
+
+/**
+ * The same calculation as the PAYE sheet, written separately from its formulas.
+ * The build compares the two, so a slip in either one shows up.
+ */
+export function calculatePay(i: PayInputs): PayResult {
+  const r = PAYE_RATES;
+  const gross = i.basic + i.allowances;
+  const nssf = Math.min(gross, r.nssfUpperLimit) * r.nssfRate;
+  const shif = gross > 0 ? Math.max(gross * r.shifRate, r.shifMinimum) : 0;
+  const housingLevy = gross * r.housingLevyRate;
+  const pension = Math.min(nssf + i.pension, r.pensionCap, i.basic * r.pensionShareOfBasic);
+  const taxable = Math.max(
+    0,
+    gross - pension - shif - housingLevy
+      - Math.min(i.mortgageInterest, r.mortgageInterestCap)
+      - Math.min(i.medicalFund, r.medicalFundCap),
+  );
+
+  let tax = 0;
+  for (const band of r.bands) {
+    if (taxable > band.from) {
+      tax += (Math.min(taxable, band.upTo ?? Infinity) - band.from) * band.rate;
+    }
+  }
+  const relief = r.personalRelief + Math.min(i.insurance * r.insuranceReliefRate, r.insuranceReliefCap);
+  const paye = Math.max(0, tax - relief);
+
+  return {
+    gross,
+    nssf,
+    shif,
+    housingLevy,
+    taxable,
+    paye,
+    net: gross - nssf - shif - housingLevy - paye - i.pension - i.medicalFund,
+    employerCost: gross + nssf + housingLevy,
+  };
+}
