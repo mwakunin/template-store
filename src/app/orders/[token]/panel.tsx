@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { button, Field, Problem, quietButton, usePost } from "@/components/form";
+import { keepNotice, readNotice } from "@/components/notice";
+import { maskPhone, normalizePhone } from "@/lib/mpesa/phone";
 
 type State = "waiting" | "paid" | "cancelled" | "failed" | "unpaid";
+/** `downloadsLeft` is 0 once the link has expired. */
 interface Status { state: State; downloadsLeft: number }
 
 const POLL_MS = 3_000;
@@ -13,11 +16,15 @@ const WHY: Record<"cancelled" | "failed" | "unpaid", string> = {
   unpaid: "This order is not paid yet.",
 };
 
-export function OrderPanel({ token, first, email, phone, shownPhone, price, till, claimed }: {
-  token: string; first: Status; email: string; phone: string; shownPhone: string; price: string; till?: string; claimed: boolean;
+const never = () => () => {};
+
+export function OrderPanel({ token, first, email, phone: ordered, price, till, claimed }: {
+  token: string; first: Status; email: string; phone: string; price: string; till?: string; claimed: boolean;
 }) {
   const [status, setStatus] = useState(first);
   const [offline, setOffline] = useState(false);
+  const [phone, setPhone] = useState(ordered);
+  const notice = useSyncExternalStore(never, () => readNotice(token), () => null);
 
   useEffect(() => {
     // Keep watching a failed payment too: M-Pesa sometimes confirms late.
@@ -38,14 +45,14 @@ export function OrderPanel({ token, first, email, phone, shownPhone, price, till
       {status.state === "waiting" && (
         <div className="rounded-md bg-brand-soft p-6">
           <p className="flex items-center gap-3 text-xl font-bold"><span aria-hidden className="waiting-dot size-3 rounded-full bg-brand" />Check your phone</p>
-          <p className="mt-2">We sent an M-Pesa prompt for {price} to {shownPhone}. Enter your PIN there. This page changes by itself once you pay.</p>
+          <p className="mt-2">We sent an M-Pesa prompt for {price} to {maskPhone(normalizePhone(phone) ?? phone)}. Enter your PIN there. This page changes by itself once you pay.</p>
           {offline && <p className="mt-3 text-alert">We lost the connection. If you already paid, your payment is safe and this page will catch up.</p>}
         </div>
       )}
       {(status.state === "cancelled" || status.state === "failed" || status.state === "unpaid") && (
         <>
-          <p className="rounded-md bg-alert-soft p-5 text-alert">{WHY[status.state]}</p>
-          <Retry token={token} phone={phone} price={price} onSent={() => setStatus((s) => ({ ...s, state: "waiting" }))} />
+          <p className="rounded-md bg-alert-soft p-5 text-alert">{notice ?? WHY[status.state]}</p>
+          <Retry token={token} phone={phone} price={price} onSent={(to) => { keepNotice(token, undefined); setPhone(to); setStatus((s) => ({ ...s, state: "waiting" })); }} />
           {till && <PaidByHand token={token} till={till} price={price} claimed={claimed} />}
         </>
       )}
@@ -61,7 +68,7 @@ function Ready({ token, left, email, onDownload }: { token: string; left: number
         ? <a href={`/api/download/${token}`} onClick={onDownload} className={`${button} mt-4`}>Download the Excel file</a>
         : <a href="/downloads" className={`${button} mt-4`}>Get a new link</a>}
       <p className="mt-3 text-muted">
-        {left > 0 ? `You can download it ${left} more ${left === 1 ? "time" : "times"} from this page.` : "This link has been used up."} We also emailed the link to {email}.
+        {left > 0 ? `You can download it ${left} more ${left === 1 ? "time" : "times"} from this page.` : "This link has run out."} We also emailed the link to {email}.
       </p>
       <h2 className="mt-8 font-bold">When you open it</h2>
       <ol className="mt-2 list-decimal space-y-1 pl-5 text-muted">
@@ -73,12 +80,13 @@ function Ready({ token, left, email, onDownload }: { token: string; left: number
   );
 }
 
-function Retry({ token, phone, price, onSent }: { token: string; phone: string; price: string; onSent: () => void }) {
+function Retry({ token, phone, price, onSent }: { token: string; phone: string; price: string; onSent: (phone: string) => void }) {
   const { post, busy, problem } = usePost(`/api/orders/${token}/prompt`);
   return (
     <form className="space-y-4" onSubmit={async (e) => {
       e.preventDefault();
-      if (await post({ phone: String(new FormData(e.currentTarget).get("phone")) })) onSent();
+      const to = String(new FormData(e.currentTarget).get("phone"));
+      if (await post({ phone: to })) onSent(to);
     }}>
       <Field label="M-Pesa number" name="phone" type="tel" inputMode="tel" autoComplete="tel" defaultValue={phone} required />
       <Problem>{problem}</Problem>

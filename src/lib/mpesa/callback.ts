@@ -4,8 +4,9 @@ import { env } from "../env";
 import { outcomeFor, type Outcome } from "./client";
 
 // Safaricom does not sign its callbacks, so the address carries a secret, and
-// nothing in the body decides what an order is for or what it costs.
-export const callbackUrl = (): string => `${env().APP_URL}/api/mpesa/callback/${env().MPESA_CALLBACK_SECRET}`;
+// nothing in the body decides what an order is for or what it costs. It carries
+// the payment's id too, so we know it even if Safaricom's first answer got lost.
+export const callbackUrl = (paymentId: string): string => `${env().APP_URL}/api/mpesa/callback/${env().MPESA_CALLBACK_SECRET}/${paymentId}`;
 
 export function sameSecret(given: string, expected: string): boolean {
   const a = Buffer.from(given);

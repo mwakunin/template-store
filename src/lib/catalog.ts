@@ -23,6 +23,8 @@ export interface Product {
   priceCents: number;
   version: string;
   updatedOn: string;
+  /** Versions before this one, oldest first. Buyers whose year has ended still get theirs, so keep the files too. */
+  earlier?: { version: string; updatedOn: string }[];
   sheets: { name: string; what: string }[];
   /** What a buyer should know before paying. */
   limits?: string[];

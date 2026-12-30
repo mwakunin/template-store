@@ -1,14 +1,14 @@
 // Orders, payments and downloads. Every rule about who gets a file is here;
 // the routes only read the request and phrase the answer.
 import { createHmac, randomBytes } from "node:crypto";
-import { and, asc, count, desc, eq, gt, isNotNull, lt, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { getProduct, isFree, type Product } from "./catalog";
 import { db } from "./db";
 import { orders, payments, type Order, type Payment } from "./db/schema";
 import { sendDownloadLinks, tellOwner } from "./email";
 import { env } from "./env";
 import { onSale } from "./files";
-import { mpesa, type Outcome } from "./mpesa/client";
+import { mpesa, PromptRefused, type Outcome } from "./mpesa/client";
 
 export const DOWNLOADS = 5;
 export const LINK_DAYS = 7;
@@ -17,6 +17,13 @@ const PROMPT_OPEN_MS = 75_000;
 const WINDOW_MS = 10 * 60_000;
 const PROMPTS_PER_PHONE = 3;
 const ORDERS_PER_VISITOR = 10;
+const CLAIMS_PER_ORDER = 3;
+const HOUR_MS = 3_600_000;
+
+const ago = (ms: number) => new Date(Date.now() - ms);
+type Tx = Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
+/** Makes requests about the same thing take turns, so two can't both be the last one a limit allows. */
+const takeTurns = (tx: Tx, key: string) => tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 
 /** A refusal the buyer should read. Anything else that throws is a fault. */
 export class StoreError extends Error {
@@ -30,6 +37,15 @@ async function mustHaveFile(product: Product | undefined): Promise<void> {
 
 export const orderNumber = (o: Pick<Order, "number">): string => `TS-${String(o.number).padStart(5, "0")}`;
 const freshLink = () => ({ downloadsLeft: DOWNLOADS, linkExpiresAt: new Date(Date.now() + LINK_DAYS * 86_400_000) });
+const nowPaid = () => ({ status: "paid" as const, paidAt: new Date(), linksEmailedAt: new Date(), ...freshLink() });
+/** What the link is still good for: nothing once it has expired. */
+export const downloadsOpen = (o: Order): number => (o.linkExpiresAt && o.linkExpiresAt > new Date() ? o.downloadsLeft : 0);
+
+/** Emails links already marked as emailed, and takes the mark off if that fails, so the buyer can ask again at once. */
+async function emailLinks(to: string, bought: Order[]): Promise<void> {
+  if (await sendDownloadLinks(to, bought)) return;
+  await db().update(orders).set({ linksEmailedAt: null }).where(inArray(orders.id, bought.map((o) => o.id)));
+}
 
 /** Lets us count orders from one visitor without storing their address. */
 export const visitorHash = (ip: string): string => createHmac("sha256", env().APP_SECRET).update(ip).digest("hex").slice(0, 32);
@@ -38,24 +54,27 @@ export interface NewOrder { product: Product; email: string; phone: string | nul
 
 export async function createOrder({ product, email, phone, wantsNews, visitor }: NewOrder): Promise<Order> {
   await mustHaveFile(product);
-  const [{ recent }] = await db().select({ recent: count() }).from(orders)
-    .where(and(eq(orders.visitorHash, visitor), gt(orders.createdAt, new Date(Date.now() - WINDOW_MS))));
-  if (recent >= ORDERS_PER_VISITOR) throw new StoreError("Too many orders in a short time. Wait ten minutes, then try again.", 429);
-
   const free = isFree(product);
-  const [order] = await db().insert(orders).values({
-    token: randomBytes(32).toString("base64url"),
-    slug: product.slug,
-    productName: product.name,
-    version: product.version,
-    amountCents: product.priceCents,
-    email: email.trim().toLowerCase(),
-    phone,
-    wantsNews,
-    visitorHash: visitor,
-    ...(free ? { status: "paid" as const, paidAt: new Date(), ...freshLink() } : {}),
-  }).returning();
-  if (free) await sendDownloadLinks(order.email, [order]);
+  const order = await db().transaction(async (tx) => {
+    await takeTurns(tx, `visitor:${visitor}`);
+    const [{ recent }] = await tx.select({ recent: count() }).from(orders)
+      .where(and(eq(orders.visitorHash, visitor), gt(orders.createdAt, ago(WINDOW_MS))));
+    if (recent >= ORDERS_PER_VISITOR) throw new StoreError("Too many orders in a short time. Wait ten minutes, then try again.", 429);
+    const [row] = await tx.insert(orders).values({
+      token: randomBytes(32).toString("base64url"),
+      slug: product.slug,
+      productName: product.name,
+      version: product.version,
+      amountCents: product.priceCents,
+      email: email.trim().toLowerCase(),
+      phone,
+      wantsNews,
+      visitorHash: visitor,
+      ...(free ? nowPaid() : {}),
+    }).returning();
+    return row;
+  });
+  if (free) await emailLinks(order.email, [order]);
   return order;
 }
 
@@ -69,6 +88,11 @@ async function latestPayment(orderId: string): Promise<Payment | undefined> {
   return payment;
 }
 
+/** Stops waiting for a prompt. Money that still arrives for it counts all the same. */
+const giveUp = (payment: Payment, why: string) => db().update(payments)
+  .set({ status: "failed", resultText: why, settledAt: new Date() })
+  .where(and(eq(payments.id, payment.id), eq(payments.status, "pending")));
+
 /** Sends the M-Pesa prompt for an unpaid order. */
 export async function sendPrompt(order: Order, phone: string): Promise<void> {
   await mustHaveFile(getProduct(order.slug));
@@ -76,13 +100,13 @@ export async function sendPrompt(order: Order, phone: string): Promise<void> {
   const payment = await db().transaction(async (tx) => {
     const [locked] = await tx.select().from(orders).where(eq(orders.id, order.id)).for("update");
     if (locked.status === "paid") throw new StoreError("This order is already paid.", 409);
-    const since = (ms: number) => new Date(Date.now() - ms);
     const [open] = await tx.select({ id: payments.id }).from(payments)
-      .where(and(eq(payments.orderId, order.id), eq(payments.status, "pending"), gt(payments.createdAt, since(PROMPT_OPEN_MS)))).limit(1);
+      .where(and(eq(payments.orderId, order.id), eq(payments.status, "pending"), gt(payments.createdAt, ago(PROMPT_OPEN_MS)))).limit(1);
     if (open) throw new StoreError("We already sent a prompt to your phone. Enter your PIN there, or wait a minute and try again.", 409);
     // A prompt rings a real phone, so nobody can use this to pester a stranger.
+    await takeTurns(tx, `phone:${phone}`);
     const [{ sent }] = await tx.select({ sent: count() }).from(payments)
-      .where(and(eq(payments.phone, phone), gt(payments.createdAt, since(WINDOW_MS))));
+      .where(and(eq(payments.phone, phone), gt(payments.createdAt, ago(WINDOW_MS))));
     if (sent >= PROMPTS_PER_PHONE) throw new StoreError("That number has had several prompts already. Wait ten minutes, then try again.", 429);
     await tx.update(orders).set({ phone }).where(eq(orders.id, order.id));
     // Saved before Safaricom is asked, so no prompt can exist that we don't know of.
@@ -90,15 +114,24 @@ export async function sendPrompt(order: Order, phone: string): Promise<void> {
     return row;
   });
 
+  let checkoutRequestId: string;
   try {
-    const { checkoutRequestId } = await mpesa().prompt({
-      phone, amountCents: order.amountCents, reference: orderNumber(order), description: "Template",
-    });
-    await db().update(payments).set({ checkoutRequestId }).where(eq(payments.id, payment.id));
+    ({ checkoutRequestId } = await mpesa().prompt({
+      paymentId: payment.id, phone, amountCents: order.amountCents, reference: orderNumber(order), description: "Template",
+    }));
   } catch (error) {
     console.error(`Prompt for ${orderNumber(order)} failed:`, error);
-    await db().update(payments).set({ status: "failed", resultText: "The prompt could not be sent", settledAt: new Date() }).where(eq(payments.id, payment.id));
+    // No clear answer: the prompt may be on the phone, so keep waiting. The
+    // callback's address names the payment, so it can still be settled.
+    if (!(error instanceof PromptRefused)) return;
+    await giveUp(payment, "The prompt could not be sent");
     throw new StoreError("M-Pesa could not send the prompt just now. Try again in a minute.", 502);
+  }
+  try {
+    await db().update(payments).set({ checkoutRequestId }).where(eq(payments.id, payment.id));
+  } catch (error) {
+    // The prompt is out, so this is not a failure either. The callback brings the id again.
+    console.error(`Could not save ${checkoutRequestId} for payment ${payment.id}:`, error);
   }
 }
 
@@ -117,46 +150,73 @@ export async function settle(payment: Payment, outcome: Outcome, amountCents?: n
     return;
   }
   if (amountCents !== undefined && amountCents !== payment.amountCents) {
+    // Saved, because asking Safaricom gives no amount and would open the order.
+    const [wrong] = await db().update(payments).set({ reportedCents: amountCents })
+      .where(and(eq(payments.id, payment.id), sql`${payments.reportedCents} is distinct from ${amountCents}`)).returning();
+    if (!wrong) return;
     console.error(`Payment ${payment.id}: Safaricom reported ${amountCents} cents, expected ${payment.amountCents}`);
-    await tellOwner("A payment has the wrong amount", `Payment ${payment.id} was for ${payment.amountCents / 100} but M-Pesa reported ${amountCents / 100}. The file was not released.`);
+    await tellOwner("A payment has the wrong amount", `Payment ${payment.id} was for ${payment.amountCents / 100} but M-Pesa reported ${amountCents / 100}. ${wrong.status === "paid" ? "The file had already been released." : "The file was not released."}`);
     return;
   }
 
-  const opened = await db().transaction(async (tx) => {
+  const { receipt } = outcome;
+  const result = await db().transaction(async (tx) => {
+    const [now] = await tx.select().from(payments).where(eq(payments.id, payment.id)).for("update");
+    if (now.reportedCents !== null && amountCents === undefined) return { kind: "nothing" as const };
+    const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).for("update");
+    const [{ others }] = await tx.select({ others: count() }).from(payments)
+      .where(and(eq(payments.orderId, order.id), ne(payments.id, payment.id), eq(payments.status, "paid")));
+
+    if (now.status === "paid") {
+      // Our own question can win the race, and only the callback has the receipt.
+      if (!receipt || now.mpesaReceipt) return { kind: "nothing" as const };
+      await tx.update(payments).set({ mpesaReceipt: receipt }).where(eq(payments.id, payment.id));
+      if (!order.mpesaReceipt) await tx.update(orders).set({ mpesaReceipt: receipt }).where(eq(orders.id, order.id));
+      const second = order.mpesaReceipt && order.mpesaReceipt !== receipt && others === 0;
+      return second ? { kind: "paidTwice" as const, order } : { kind: "nothing" as const };
+    }
+
     // Money that arrives late still counts, so a prompt we had given up on can
     // become paid. Nothing ever goes from paid back to unpaid.
-    const [paid] = await tx.update(payments)
-      .set({ status: "paid", resultCode: 0, resultText: outcome.text, mpesaReceipt: outcome.receipt, settledAt: new Date() })
-      .where(and(eq(payments.id, payment.id), ne(payments.status, "paid"))).returning();
-    if (!paid) {
-      // Our own question can win the race, and only the callback has the receipt.
-      if (outcome.receipt) {
-        await tx.update(payments).set({ mpesaReceipt: outcome.receipt }).where(and(eq(payments.id, payment.id), sql`${payments.mpesaReceipt} is null`));
-        await tx.update(orders).set({ mpesaReceipt: outcome.receipt }).where(and(eq(orders.id, payment.orderId), sql`${orders.mpesaReceipt} is null`));
-      }
-      return { kind: "repeat" as const };
+    await tx.update(payments).set({ status: "paid", resultCode: 0, resultText: outcome.text, mpesaReceipt: receipt, settledAt: new Date() }).where(eq(payments.id, payment.id));
+    if (order.status === "pending") {
+      const [opened] = await tx.update(orders).set({ mpesaReceipt: receipt, ...nowPaid() }).where(eq(orders.id, order.id)).returning();
+      return { kind: "opened" as const, order: opened };
     }
-    const [order] = await tx.update(orders)
-      .set({ status: "paid", paidAt: new Date(), mpesaReceipt: outcome.receipt, ...freshLink() })
-      .where(and(eq(orders.id, payment.orderId), eq(orders.status, "pending"))).returning();
-    return order ? { kind: "opened" as const, order } : { kind: "paidTwice" as const };
+    // The owner can confirm this same money by hand before Safaricom tells us.
+    if (receipt && receipt === order.mpesaReceipt) return { kind: "nothing" as const };
+    return { kind: receipt || others > 0 ? ("paidTwice" as const) : ("maybeTwice" as const), order };
   });
 
-  if (opened.kind === "opened") await sendDownloadLinks(opened.order.email, [opened.order]);
-  if (opened.kind === "paidTwice") {
-    await tellOwner("A buyer paid twice", `Payment ${payment.id} (${outcome.receipt ?? "no receipt yet"}) is for an order that was already paid. Refund it from your till.`);
+  if (result.kind === "opened") await emailLinks(result.order.email, [result.order]);
+  if (result.kind === "paidTwice") {
+    await tellOwner("A buyer paid twice", `Payment ${payment.id} (${receipt ?? "no receipt yet"}) is for ${orderNumber(result.order)}, which was already paid. Refund it from your till.`);
+  }
+  if (result.kind === "maybeTwice") {
+    await tellOwner(
+      "Check whether a buyer paid twice",
+      `The M-Pesa prompt for ${orderNumber(result.order)} was paid, and you had already confirmed that order by hand with code ${result.order.mpesaReceipt}. Look at your statement. If it shows two payments, refund the second. If it shows one, there is nothing to do.`,
+    );
   }
 }
 
-export async function settleByRequestId(checkoutRequestId: string, outcome: Outcome, amountCents?: number): Promise<boolean> {
-  const [payment] = await db().select().from(payments).where(eq(payments.checkoutRequestId, checkoutRequestId));
-  if (!payment) return false;
+/** Settles what a callback says. False if it isn't about a prompt of ours. */
+export async function settleCallback(paymentId: string, checkoutRequestId: string, outcome: Outcome, amountCents?: number): Promise<boolean> {
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(paymentId)) return false;
+  const [payment] = await db().select().from(payments).where(eq(payments.id, paymentId));
+  if (!payment || (payment.checkoutRequestId ?? checkoutRequestId) !== checkoutRequestId) return false;
+  if (!payment.checkoutRequestId) await db().update(payments).set({ checkoutRequestId }).where(eq(payments.id, paymentId));
   await settle(payment, outcome, amountCents);
   return true;
 }
 
 async function ask(payment: Payment): Promise<void> {
-  if (!payment.checkoutRequestId) return;
+  if (!payment.checkoutRequestId) {
+    // Safaricom never said whether it sent this one, so there is nothing to ask
+    // about. Once it must have closed, let the buyer try again.
+    if (payment.createdAt < ago(PROMPT_OPEN_MS)) await giveUp(payment, "M-Pesa never confirmed that it sent the prompt");
+    return;
+  }
   try {
     await settle(payment, await mpesa().query(payment.checkoutRequestId));
   } catch (error) {
@@ -184,11 +244,21 @@ export async function orderState(token: string, askAfterMs = 10_000): Promise<{ 
 
 /** Settles prompts whose buyer closed the page before Safaricom answered. */
 export async function sweep(olderThanMs = 2 * 60_000): Promise<{ checked: number; stillPending: number }> {
-  const old = and(eq(payments.status, "pending"), lt(payments.createdAt, new Date(Date.now() - olderThanMs)));
-  const waiting = await db().select().from(payments).where(and(old, isNotNull(payments.checkoutRequestId))).orderBy(asc(payments.createdAt)).limit(50);
-  for (const payment of waiting) await ask(payment);
-  const [{ left }] = await db().select({ left: count() }).from(payments).where(old);
-  return { checked: waiting.length, stillPending: left };
+  const waiting = and(eq(payments.status, "pending"), lt(payments.createdAt, ago(olderThanMs)));
+  // A payment can succeed after we heard it failed, and that news can get lost
+  // too. So for a day, ask about those once an hour.
+  const maybeLate = and(
+    inArray(payments.status, ["failed", "cancelled"]), isNotNull(payments.checkoutRequestId), eq(orders.status, "pending"),
+    gt(payments.createdAt, ago(24 * HOUR_MS)), or(isNull(payments.checkedAt), lt(payments.checkedAt, ago(HOUR_MS))),
+  );
+  // Longest unasked first, so payments that stay unclear can't keep the others waiting.
+  const due = await db().select({ payment: payments }).from(payments).innerJoin(orders, eq(orders.id, payments.orderId))
+    .where(and(isNull(payments.reportedCents), or(waiting, maybeLate)))
+    .orderBy(sql`${payments.checkedAt} asc nulls first`, asc(payments.createdAt)).limit(50);
+  if (due.length > 0) await db().update(payments).set({ checkedAt: new Date() }).where(inArray(payments.id, due.map((d) => d.payment.id)));
+  for (const { payment } of due) await ask(payment);
+  const [{ left }] = await db().select({ left: count() }).from(payments).where(waiting);
+  return { checked: due.length, stillPending: left };
 }
 
 /** Uses up one download, or says why not. One statement, so two clicks can't share the last one. */
@@ -204,23 +274,30 @@ export async function takeDownload(token: string): Promise<Order> {
   throw new StoreError("This link has run out. Ask for a new one on the Get my downloads page.", 410);
 }
 
-/** Emails fresh links for everything bought with an address. Says nothing about whether there was any. */
+/** Renews and emails the links for everything bought with an address. Says nothing about whether there was any. */
 export async function resendLinks(email: string): Promise<void> {
   const address = email.trim().toLowerCase();
-  // Not more than once every ten minutes, so the form can't fill someone's inbox.
-  const stale = new Date(Date.now() + LINK_DAYS * 86_400_000 - WINDOW_MS);
-  const renewed = await db().update(orders).set(freshLink())
-    .where(and(eq(orders.email, address), eq(orders.status, "paid"), lt(orders.linkExpiresAt, stale))).returning();
-  if (renewed.length > 0) await sendDownloadLinks(address, renewed);
+  const theirs = and(eq(orders.email, address), eq(orders.status, "paid"));
+  // Always renewed, so a link used up minutes after it was emailed works again.
+  await db().update(orders).set(freshLink()).where(theirs);
+  // Emailed at most once every ten minutes, so the form can't fill someone's inbox.
+  const due = await db().update(orders).set({ linksEmailedAt: new Date() })
+    .where(and(theirs, or(isNull(orders.linksEmailedAt), lt(orders.linksEmailedAt, ago(WINDOW_MS))))).returning();
+  if (due.length > 0) await emailLinks(address, due);
 }
 
 /** The buyer says they paid the till by hand. The owner has to confirm it. */
 export async function claimPayment(token: string, code: string): Promise<void> {
   const clean = code.trim().toUpperCase();
   if (!/^[A-Z0-9]{10}$/.test(clean)) throw new StoreError("An M-Pesa code has 10 letters and numbers, like TLU4AB12CD.");
-  const [order] = await db().update(orders).set({ claimedCode: clean })
-    .where(and(eq(orders.token, token), eq(orders.status, "pending"))).returning();
-  if (!order) throw new StoreError("We could not find an unpaid order.", 404);
+  const [order] = await db().update(orders).set({ claimedCode: clean, claims: sql`${orders.claims} + 1` })
+    .where(and(eq(orders.token, token), eq(orders.status, "pending"), lt(orders.claims, CLAIMS_PER_ORDER), sql`${orders.claimedCode} is distinct from ${clean}`)).returning();
+  if (!order) {
+    const found = await findOrder(token);
+    if (found?.status !== "pending") throw new StoreError("We could not find an unpaid order.", 404);
+    if (found.claimedCode === clean) return;
+    throw new StoreError("You have sent us several codes already. We will check them by hand and email you.", 429);
+  }
   await tellOwner(
     `Check a till payment for ${orderNumber(order)}`,
     `${order.email} says they paid KES ${order.amountCents / 100} with code ${clean}. Find it on your till statement, then run: pnpm orders confirm ${orderNumber(order)} ${clean}`,
@@ -232,10 +309,10 @@ export async function confirmByHand(number: number, code: string): Promise<Order
   const receipt = code.trim().toUpperCase();
   const [used] = await db().select({ number: orders.number }).from(orders).where(eq(orders.mpesaReceipt, receipt));
   if (used) throw new StoreError(`${receipt} was already used for ${orderNumber(used)}.`, 409);
-  const [order] = await db().update(orders).set({ status: "paid", paidAt: new Date(), mpesaReceipt: receipt, ...freshLink() })
+  const [order] = await db().update(orders).set({ mpesaReceipt: receipt, ...nowPaid() })
     .where(and(eq(orders.number, number), eq(orders.status, "pending"))).returning();
   if (!order) throw new StoreError("There is no unpaid order with that number.", 404);
-  await sendDownloadLinks(order.email, [order]);
+  await emailLinks(order.email, [order]);
   return order;
 }
 

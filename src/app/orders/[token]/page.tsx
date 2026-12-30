@@ -2,8 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { formatKes } from "@/lib/catalog";
 import { env } from "@/lib/env";
-import { maskPhone } from "@/lib/mpesa/phone";
-import { orderNumber, orderState } from "@/lib/orders";
+import { downloadsOpen, orderNumber, orderState } from "@/lib/orders";
 import { OrderPanel } from "./panel";
 
 export const metadata: Metadata = { title: "Your order", robots: { index: false } };
@@ -19,10 +18,9 @@ export default async function OrderPage({ params }: { params: Promise<{ token: s
       <p className="mt-2 text-muted">Order {orderNumber(order)}, {formatKes(order.amountCents)}</p>
       <OrderPanel
         token={token}
-        first={{ state, downloadsLeft: order.downloadsLeft }}
+        first={{ state, downloadsLeft: downloadsOpen(order) }}
         email={order.email}
         phone={order.phone ? `0${order.phone.slice(3)}` : ""}
-        shownPhone={order.phone ? maskPhone(order.phone) : ""}
         price={formatKes(order.amountCents)}
         till={env().MPESA_TILL_DISPLAY}
         claimed={Boolean(order.claimedCode)}

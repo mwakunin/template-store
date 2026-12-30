@@ -17,8 +17,8 @@ async function send(to: string, subject: string, text: string, html: string): Pr
   if (error) throw new Error(error.message);
 }
 
-/** A failed email never undoes a payment: the buyer still has the order page. */
-export async function sendDownloadLinks(to: string, bought: Order[]): Promise<void> {
+/** False if it failed. That never undoes a payment: the buyer still has the order page. */
+export async function sendDownloadLinks(to: string, bought: Order[]): Promise<boolean> {
   const one = bought.length === 1;
   const intro = one ? "Here is your template." : "Here are your templates.";
   const limits = "Each link works for 7 days and 5 downloads. You can ask for a new one at any time on our website.";
@@ -31,8 +31,10 @@ export async function sendDownloadLinks(to: string, bought: Order[]): Promise<vo
         .map((o) => `<p><strong>${escape(o.productName)}</strong><br><a href="${escape(orderUrl(o))}" style="color:#0f5a3c">Open the download page</a></p>`)
         .join("")}<p>${limits}</p><p>${escape(BRAND.name)}</p></div>`,
     );
+    return true;
   } catch (error) {
     console.error("Download email failed:", error instanceof Error ? error.message : error);
+    return false;
   }
 }
 

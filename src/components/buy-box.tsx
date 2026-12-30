@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { button, Field, Problem, usePost } from "./form";
+import { keepNotice } from "./notice";
 
 export function BuyBox({ slug, price, free }: { slug: string; price: string; free: boolean }) {
   const router = useRouter();
@@ -18,7 +19,11 @@ export function BuyBox({ slug, price, free }: { slug: string; price: string; fre
       ...(free ? {} : { phone: String(form.get("phone") ?? "") }),
       wantsNews: form.get("news") === "on",
     });
-    if (order) { setLeaving(true); router.push(`/orders/${order.token}`); }
+    if (order) {
+      setLeaving(true);
+      keepNotice(order.token, order.notice);
+      router.push(`/orders/${order.token}`);
+    }
   }
 
   const working = busy || leaving;
