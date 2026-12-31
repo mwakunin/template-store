@@ -82,8 +82,14 @@ const visits: Table = new Table("Visits", 3_000, [
   },
   // A patient who pays in full needs no amount typed: the way they paid is enough.
   { key: "paid", label: "Paid by the patient that day", width: 13, kind: "calc", f: (r) => `IF(${visits.at("got", r)}<>"",${visits.at("got", r)}+0,IF(AND(${visits.at("payer", r)}=${SELF_REF},${paidHow(r)}),${visits.at("amount", r)},0))` },
-  // What a patient pays later clears their own lines from the top down.
-  { key: "later", label: "Patient paid later", width: 13, kind: "calc", f: (r) => `IF(${visits.at("short", r)}=0,0,MAX(0,MIN(${visits.at("short", r)},SUMIFS(${paidLater.all("amount")},${paidLater.all("patient")},${visits.at("patient", r)})-SUMIFS(${visits.above("short", r)},${visits.above("patient", r)},${visits.at("patient", r)}))))` },
+  // What a patient pays later clears their oldest visit first, by date and then by line, among the visits with the same payer.
+  {
+    key: "later", label: "Patient paid later", width: 13, kind: "calc",
+    f: (r) => {
+      const same = (part: (key: string) => string) => `${part("short")},${part("patient")},${visits.at("patient", r)},${part("payer")},${visits.at("payer", r)},${part("when")}`;
+      return `IF(${visits.at("given", r)}=0,0,MAX(0,MIN(${visits.at("short", r)},${visits.at("given", r)}-SUMIFS(${same((k) => visits.all(k))},"<"&${visits.at("when", r)})-SUMIFS(${same((k) => visits.above(k, r))},${visits.at("when", r)}))))`;
+    },
+  },
   { key: "owed", label: "Still to be paid", width: 13, kind: "calc", f: (r) => `${visits.at("amount", r)}-${visits.at("paid", r)}-${visits.at("later", r)}` },
   fixCol(() => visits, (r) => [
     ...dateRules(setup, visits, r),
@@ -101,35 +107,60 @@ const visits: Table = new Table("Visits", 3_000, [
   workingCol("pos", (r) => `IF(${visits.at("service", r)}="",0,IFERROR(MATCH(${visits.at("service", r)},${services.all("name")},0),0))`),
   priceThen("cash"),
   priceThen("cover"),
-  // What a patient left unpaid on the day.
-  workingCol("short", (r) => `IF(OR(${visits.at("patient", r)}="",${visits.at("payer", r)}<>${SELF_REF}),0,MAX(0,${visits.at("amount", r)}-${visits.at("paid", r)}))`),
+  // What was left unpaid on the day, and all this patient paid later towards visits with the same payer.
+  workingCol("short", (r) => `IF(OR(${visits.at("patient", r)}="",${visits.at("payer", r)}=""),0,MAX(0,${visits.at("amount", r)}-${visits.at("paid", r)}))`),
+  workingCol("given", (r) => `IF(${visits.at("short", r)}=0,0,SUMIFS(${paidLater.all("amount")},${paidLater.all("patient")},${visits.at("patient", r)},${paidLater.all("who")},${visits.at("payer", r)}))`),
+  workingCol("when", (r) => `N(${visits.at("date", r)})`),
   { ...workingCol("kind", (r) => `IF(${visits.at("pos", r)}=0,"",${service(r, "kind")}&"")`), format: "@" },
 ]);
 
+const owedBy = (r: number, payer: string) => `SUMIFS(${visits.all("short")},${visits.all("patient")},${paidLater.at("patient", r)},${visits.all("payer")},${payer})`;
+const overpaid = (r: number) => `SUMIFS(${paidLater.upTo("amount", r)},${paidLater.upTo("patient", r)},${paidLater.at("patient", r)},${paidLater.upTo("who", r)},${paidLater.at("who", r)})>${owedBy(r, paidLater.at("who", r))}`;
 const paidLater: Table = new Table("Paid later", 1_000, [
   { key: "date", label: "Date", width: 14, kind: "date" },
   { key: "patient", label: "Patient no.", width: 15, kind: "code" },
+  { key: "payer", label: "If SHA or an insurer pays for that visit, which one", width: 24, kind: "pick", list: setup.list("payers"), help: "Leave it empty when the patient pays the whole bill." },
   { key: "amount", label: "Amount (KES)", width: 15, kind: "money" },
   { key: "paid", label: "Paid by", width: 14, kind: "pick", list: quoted(PAID_BY) },
   { key: "ref", label: "M-Pesa code or reference", width: 24, kind: "code" },
   fixCol(() => paidLater, (r) => [
     ...dateRules(setup, paidLater, r),
     [notIn(visits.all("patient"), paidLater.at("patient", r)), "Patient no. is not on Visits"],
+    [`AND(${paidLater.at("payer", r)}<>"",${notIn(setup.list("payers"), paidLater.at("payer", r))})`, "Pick a payer from Setup"],
     [`${paidLater.at("amount", r)}=""`, "Add the amount"],
     [`${paidLater.at("paid", r)}=""`, "Pick how it was paid"],
-    [`SUMIFS(${paidLater.upTo("amount", r)},${paidLater.upTo("patient", r)},${paidLater.at("patient", r)})>SUMIFS(${visits.all("short")},${visits.all("patient")},${paidLater.at("patient", r)})`, "More than this patient owed"],
+    [`AND(${paidLater.at("payer", r)}="",${overpaid(r)},${owedBy(r, `"<>"&${SELF_REF}`)}>0)`, "Insured visit? Pick who pays"],
+    [overpaid(r), "More than this patient owed"],
+  ], 30),
+  { ...workingCol("who", (r) => `IF(${paidLater.at("payer", r)}="",${SELF_REF},${paidLater.at("payer", r)})&""`), format: "@" },
+]);
+
+// Each answer is a line with its own date, because SHA and insurers often pay a claim in parts.
+const PAID = "Paid";
+const REJECTED = "Rejected";
+const answers: Table = new Table("Claim answers", 1_200, [
+  { key: "date", label: "Date", width: 14, kind: "date" },
+  { key: "claim", label: "Claim no.", width: 15, kind: "pick", list: () => claims.all("no"), help: "Add the claim on the Claims sheet first." },
+  { key: "what", label: "What they did", width: 14, kind: "pick", list: quoted([PAID, REJECTED]) },
+  { key: "amount", label: "Amount (KES)", width: 15, kind: "money" },
+  { key: "ref", label: "Bank or M-Pesa reference", width: 24, kind: "code" },
+  fixCol(() => answers, (r) => [
+    ...dateRules(setup, answers, r),
+    [notIn(claims.all("no"), answers.at("claim", r)), "Claim no. is not on Claims"],
+    [`${answers.at("what", r)}=""`, "Paid or rejected?"],
+    [`${answers.at("amount", r)}=""`, "Add the amount"],
+    [`${answers.at("date", r)}<${claims.find(answers.at("claim", r), "no", "sent")}`, "Before the claim was sent"],
   ], 30),
 ]);
+const answered = (r: number, what: string) => `IF(${claims.at("no", r)}="",0,SUMIFS(${answers.all("amount")},${answers.all("claim")},${claims.at("no", r)},${answers.all("what")},"${what}"))`;
 
 const claims: Table = new Table("Claims", 600, [
   { key: "no", label: "Claim no.", width: 15, kind: "code" },
   { key: "payer", label: "Sent to", width: 24, kind: "pick", list: setup.list("payers") },
   { key: "sent", label: "Sent on", width: 14, kind: "date" },
   { key: "claimed", label: "Claimed (from Visits)", width: 14, kind: "calc", bold: true, f: (r) => `IF(${claims.at("no", r)}="",0,SUMIFS(${visits.all("owed")},${visits.all("claim")},${claims.at("no", r)},${visits.all("payer")},IF(${claims.at("payer", r)}="","-",${claims.at("payer", r)})))` },
-  { key: "got", label: "Paid to you", width: 14, kind: "money" },
-  { key: "gotOn", label: "Date they paid", width: 14, kind: "date" },
-  { key: "rejected", label: "Rejected", width: 14, kind: "money" },
-  { key: "rejectedOn", label: "Date they rejected it", width: 14, kind: "date" },
+  { key: "got", label: "Paid to you", width: 14, kind: "calc", f: (r) => answered(r, PAID) },
+  { key: "rejected", label: "Rejected", width: 14, kind: "calc", f: (r) => answered(r, REJECTED) },
   { key: "waiting", label: "Still waiting", width: 14, kind: "calc", bold: true, f: (r) => `${claims.at("claimed", r)}-${claims.at("got", r)}-${claims.at("rejected", r)}` },
   { key: "days", label: "Days waiting", width: 10, kind: "calc", format: FORMAT.count, f: (r) => `IF(OR(${claims.at("waiting", r)}<=0,${claims.at("sent", r)}=""),0,MAX(0,${today}-${claims.at("sent", r)}))` },
   { key: "note", label: "Watch", width: 16, kind: "calc", format: "@", warn: true, f: (r) => `IF(${claims.at("days", r)}>60,"Follow up now","")` },
@@ -139,10 +170,8 @@ const claims: Table = new Table("Claims", 600, [
     [`OR(${claims.at("payer", r)}=${SELF_REF},${notIn(setup.list("payers"), claims.at("payer", r))})`, "Pick who it was sent to"],
     [`${claims.at("claimed", r)}=0`, "No visits have this claim no."],
     [`${claims.at("sent", r)}=""`, "Add the date you sent it"],
-    [`${claims.at("waiting", r)}<0`, "More than you claimed"],
-    [`AND(${claims.at("got", r)}>0,${claims.at("gotOn", r)}="")`, "Add the date they paid"],
-    [`AND(${claims.at("rejected", r)}>0,${claims.at("rejectedOn", r)}="")`, "Add the date they rejected it"],
-  ], 30),
+    [`${claims.at("waiting", r)}<0`, "Answers are more than you claimed"],
+  ], 34),
 ]);
 
 const owedToYou: Table = new Table("Owed to you", PAYERS, [
@@ -230,7 +259,7 @@ const pl: Report = new Report("Profit and loss", [
     const k = setup.listItem("kinds", i);
     return { key: `kind${i}`, label: "", labelRef: k, f: (m) => `IF(OR(${k}="",${setup.listRepeats("kinds", i)}),0,SUMIFS(${visits.all("amount")},${visits.all("kind")},${k},${inMonth(visits, m)}))` };
   }),
-  { key: "rejected", label: "Less claims rejected", f: (m) => `-SUMIFS(${claims.all("rejected")},${inMonth(claims, m, "rejectedOn")})` },
+  { key: "rejected", label: "Less claims rejected", f: (m) => `-SUMIFS(${answers.all("amount")},${answers.all("what")},"${REJECTED}",${inMonth(answers, m)})` },
   { key: "income", label: "Total income", strong: true, f: (m) => pl.sum("kind0", "rejected", m) },
   { heading: "Costs" },
   { key: "supplies", label: "Medicines and supplies bought", f: (m) => `SUMIFS(${moves.all("cost")},${moves.all("what")},"Bought",${inMonth(moves, m)})` },
@@ -239,7 +268,7 @@ const pl: Report = new Report("Profit and loss", [
   { key: "net", label: "Profit before tax", strong: true, f: (m) => `${pl.ref("income", m)}-${pl.ref("costs", m)}` },
   { heading: "Money that came in" },
   { key: "patients", label: "From patients", f: (m) => `SUMIFS(${visits.all("paid")},${inMonth(visits, m)})+SUMIFS(${paidLater.all("amount")},${inMonth(paidLater, m)})` },
-  { key: "payers", label: "From SHA and insurers", f: (m) => `SUMIFS(${claims.all("got")},${inMonth(claims, m, "gotOn")})` },
+  { key: "payers", label: "From SHA and insurers", f: (m) => `SUMIFS(${answers.all("amount")},${answers.all("what")},"${PAID}",${inMonth(answers, m)})` },
   { heading: "Not in the profit" },
   ...categoryLines(setup, "other", expenses),
 ]);
@@ -277,9 +306,13 @@ const demo = {
     { date: feb(23), patient: "P-0008", service: "Consultation, clinical officer", qty: 1, by: CO, payer: "Example Medical Cover" },
   ] as Line[],
   claims: [
-    { no: "INS-01", payer: INS, sent: jan(15), got: 2_250, gotOn: feb(20), rejected: 300, rejectedOn: feb(24) },
+    { no: "INS-01", payer: INS, sent: jan(15) },
     { no: "SHA-01", payer: "SHA", sent: jan(22) },
     { no: "INS-02", payer: INS, sent: feb(12) },
+  ] as Line[],
+  answers: [
+    { date: feb(20), claim: "INS-01", what: PAID, amount: 2_250, ref: "EXAMPLE-BANK-01" },
+    { date: feb(24), claim: "INS-01", what: REJECTED, amount: 300 },
   ] as Line[],
   supplies: [
     { name: "Malaria test kits", unit: "test", reorder: 25 },
@@ -331,18 +364,28 @@ const checks: ExcelCheck[] = [
     ],
   },
   {
-    name: "a claim paid in one month and part rejected in the next, and mistakes are caught",
+    name: "a claim paid in two parts counts each one in its own month",
+    set: [...answers.type(1, { date: "2027-02-10", claim: "C1", what: PAID, amount: 400 }), ...answers.type(answers.rows, { date: "2027-03-10", claim: "C1", what: PAID, amount: 300 })],
+    expect: [
+      { ...claims.cell("got", 1), value: 700 }, { ...claims.cell("waiting", 1), value: 300 }, { ...owedToYou.cell("over", 2), value: 300 },
+      { ...pl.cell("payers", 0), value: 0 }, { ...pl.cell("payers", 1), value: 400 }, { ...pl.cell("payers", 2), value: 300 }, { ...answers.cell("fix", 1), value: "" },
+    ],
+  },
+  {
+    name: "a claim part rejected in a later month, and mistakes are caught",
     set: [
-      ...claims.type(1, { got: 750, gotOn: "2027-03-10", rejected: 150, rejectedOn: "2027-04-02" }),
+      ...answers.type(2, { date: "2027-04-02", claim: "C1", what: REJECTED, amount: 140 }),
+      ...answers.type(3, { date: "2027-01-19", claim: "C1", what: REJECTED, amount: 0 }), ...answers.type(4, { date: "2027-04-02", claim: "C8", what: PAID, amount: 0 }),
       ...claims.type(2, { no: "C2", payer: "SHA", sent: "2027-02-01" }),
       ...visits.type(6, { date: "2027-02-01", patient: "6", service: "Test", qty: 1, payer: "SHA", claim: "C9" }),
       ...visits.type(7, { date: "2027-02-01", patient: "6", service: "Test", qty: 1, payer: SELF }),
     ],
     expect: [
-      { ...claims.cell("waiting", 1), value: 100 }, { ...pl.cell("payers", 2), value: 750 }, { ...pl.cell("payers", 3), value: 0 }, { ...pl.cell("rejected", 2), value: 0 }, { ...pl.cell("rejected", 3), value: -150 },
+      { ...claims.cell("waiting", 1), value: 160 }, { ...pl.cell("payers", 3), value: 0 }, { ...pl.cell("rejected", 2), value: 0 }, { ...pl.cell("rejected", 3), value: -140 },
+      { ...answers.cell("fix", 3), value: "Before the claim was sent" }, { ...answers.cell("fix", 4), value: "Claim no. is not on Claims" },
       { ...claims.cell("fix", 2), value: "No visits have this claim no." },
       { ...visits.cell("fix", 6), value: "Claim no. is not on Claims" }, { ...visits.cell("fix", 7), value: "Pick how the patient paid" },
-      { ...owedToYou.cell("share", 2), value: 0.166_666_7 },
+      { ...owedToYou.cell("share", 2), value: 0.166_666_7 }, // 140 of 840
     ],
   },
   {
@@ -398,6 +441,32 @@ const checks: ExcelCheck[] = [
     ],
   },
   {
+    name: "money paid later clears the oldest visit first, whatever order the lines are in",
+    set: [
+      ...visits.type(10, { date: "2027-03-20", patient: "20", service: "Test", qty: 1, payer: SELF, how: NOT_PAID }),
+      ...visits.type(11, { date: "2027-02-05", patient: "20", service: "Test", qty: 1, payer: SELF, how: NOT_PAID }),
+      ...visits.type(12, { date: "2027-02-05", patient: "20", service: "Test", qty: 1, payer: SELF, how: NOT_PAID }),
+      ...paidLater.type(4, { date: "2027-04-02", patient: "20", amount: 250, paid: "Cash" }),
+    ],
+    expect: [{ ...visits.cell("owed", 10), value: 200 }, { ...visits.cell("owed", 11), value: 0 }, { ...visits.cell("owed", 12), value: 150 }, { ...paidLater.cell("fix", 4), value: "" }],
+  },
+  {
+    name: "a patient's later payment for an insured visit makes the claim smaller, and nothing else",
+    set: [
+      ...visits.type(13, { date: "2027-03-08", patient: "21", service: "Consultation", qty: 1, payer: "SHA", got: 100, how: "Cash", claim: "C3" }),
+      ...visits.type(14, { date: "2027-03-01", patient: "21", service: "Test", qty: 1, payer: SELF, how: NOT_PAID }),
+      ...claims.type(3, { no: "C3", payer: "SHA", sent: "2027-03-09" }),
+      ...paidLater.type(5, { date: "2027-04-03", patient: "21", payer: "SHA", amount: 200, paid: "Cash" }),
+      ...paidLater.type(6, { date: "2027-04-04", patient: "21", amount: 250, paid: "Cash" }),
+    ],
+    expect: [
+      // The bill is 700: 100 that day, 200 later, so 400 to claim.
+      { ...visits.cell("owed", 13), value: 400 }, { ...claims.cell("claimed", 3), value: 400 }, { ...claims.cell("waiting", 3), value: 400 },
+      { ...visits.cell("owed", 14), value: 0 }, { ...pl.cell("patients", 3), value: 700 },
+      { ...paidLater.cell("fix", 5), value: "" }, { ...paidLater.cell("fix", 6), value: "Insured visit? Pick who pays" },
+    ],
+  },
+  {
     name: "a kind, insurer or clinician typed twice on Setup is counted once",
     set: [{ ...setup.listCell("kinds", KINDS - 1), value: "Consultation" }, { ...setup.listCell("payers", 3), value: "SHA" }, { ...setup.listCell("people", 1), value: "Dr A" }],
     expect: [
@@ -414,7 +483,7 @@ const bills = demo.visits.map((v) => {
   const bill = (v.qty as number) * ((v.price as number) ?? (v.payer === SELF ? was("cash")! : was("cover") ?? was("cash")!));
   const paid = (v.got as number) ?? (v.payer === SELF ? bill : 0);
   // The demo has no patient who pays later for two visits.
-  const later = v.payer === SELF ? add(demo.paidLater.filter((p) => p.patient === v.patient), (p) => p.amount as number) : 0;
+  const later = add(demo.paidLater.filter((p) => p.patient === v.patient && (p.payer ?? SELF) === v.payer), (p) => p.amount as number);
   return { month: mOf(v), payer: v.payer, claim: v.claim, by: v.by, bill, paid, owed: bill - paid - later };
 });
 const demoChecks: ExcelCheck[] = [{
@@ -422,7 +491,7 @@ const demoChecks: ExcelCheck[] = [{
   set: [],
   expect: [
     ...[0, 1].flatMap((m) => {
-      const income = add(bills.filter((b) => b.month === m), (b) => b.bill) - add(demo.claims.filter((c) => mOf(c, "rejectedOn") === m), (c) => (c.rejected as number) ?? 0);
+      const income = add(bills.filter((b) => b.month === m), (b) => b.bill) - add(demo.answers.filter((a) => mOf(a) === m && a.what === REJECTED), (a) => a.amount as number);
       const costs = add(demo.moves.filter((x) => mOf(x) === m && x.what === "Bought"), (x) => x.cost as number) + add(demo.expenses.filter((e) => mOf(e) === m), (e) => e.amount as number);
       return [{ ...pl.cell("income", m), value: income }, { ...pl.cell("net", m), value: income - costs }, { ...pl.cell("patients", m), value: add(bills.filter((b) => b.month === m), (b) => b.paid) + add(demo.paidLater.filter((p) => mOf(p) === m), (p) => p.amount as number) }];
     }),
@@ -452,7 +521,7 @@ export const clinicPack: Template = {
         "On the Setup sheet, type the first month of your year, your insurers, and your doctors and clinicians.",
         "On the Price list, add each service with its price, and the price for SHA and insurers if it is different.",
         "On the Visits sheet, add a line for each service a patient gets. If the patient pays it all, just pick how they paid. When a patient pays a balance on another day, add it on Paid later.",
-        "When you send a claim, add it on the Claims sheet and write its number beside each visit in it. When they answer, type what they paid and what they rejected, each with its date.",
+        "When you send a claim, add it on the Claims sheet and write its number beside each visit in it. Each time they pay or reject some of it, add a line on Claim answers.",
         "When a price changes, add a line on Price changes with the day it starts. Don't type over the first one on the Price list, or past bills change too.",
         "Open Owed to you every week. It shows what you have not claimed yet and who is slow to pay.",
         "Add stock you buy, use or throw away on Stock moves. Expiring shows what to use first.",
@@ -464,6 +533,7 @@ export const clinicPack: Template = {
         ["Visits", `One line for each service given. Room for ${lines(visits)} lines.`],
         ["Paid later", "What patients pay after the day of the visit."],
         ["Claims", `Claims to SHA and insurers. Room for ${claims.rows}.`],
+        ["Claim answers", `Each payment or rejection, with its date. Room for ${lines(answers)} lines.`],
         ["Owed to you", "Unclaimed, waiting and rejected money for each payer."],
         [WHO, "What each clinician billed between two dates, and their share."],
         ["Supplies", "What is in stock and what to order."],
@@ -475,7 +545,7 @@ export const clinicPack: Template = {
       notes: [
         "Health records are protected by the Data Protection Act. Use patient numbers, never names or illnesses, and put a password on this file: File > Info > Protect Workbook > Encrypt with Password.",
         "This file is for billing and stock. It doesn't replace your patient records or SHA's own claims system.",
-        "Income counts on the day of the visit, even if SHA pays later. A rejected claim takes income off in the month they reject it.",
+        "Income counts on the day of the visit, even if SHA pays later. A rejected claim takes income off in the month they reject it. If the patient then pays what was rejected, take it off that line on Claim answers and add it on Paid later, so it counts once.",
         "Medicines and supplies count as a cost when you buy them, so a big delivery makes that month's profit look lower.",
         "The pack is made for a clinic that is not registered for VAT. If you are, ask your accountant how to take VAT out of the profit.",
       ],
@@ -486,8 +556,9 @@ export const clinicPack: Template = {
     await protect(services.draw(wb, { title: "Price list", hint: "Leave the second price empty if SHA and insurers pay the same.", data: data(demo.services), freezeCol: 2 }));
     await protect(changes.draw(wb, { title: "Price changes", hint: "One line each time a price changes. Leave a price that stays the same empty.", data: data(demo.changes) }));
     await protect(visits.draw(wb, { title: "Visits and billing", hint: "One line for each service. Use the patient's number, never the name.", data: data(demo.visits) }));
-    await protect(paidLater.draw(wb, { title: "Paid later", hint: "One line each time a patient pays for an earlier visit. It clears their oldest visit first.", data: data(demo.paidLater) }));
+    await protect(paidLater.draw(wb, { title: "Paid later", hint: "One line each time a patient pays for an earlier visit. It clears their oldest visit with that payer first.", data: data(demo.paidLater) }));
     await protect(claims.draw(wb, { title: "Claims", hint: "One line for each claim. The amount comes from the visits that carry its number.", data: data(demo.claims) }));
+    await protect(answers.draw(wb, { title: "Claim answers", hint: "One line each time SHA or an insurer pays or rejects part of a claim. A claim can have several.", data: data(demo.answers) }));
 
     const ow = owedToYou.draw(wb, { title: "Owed to you", hint: `For "${SELF}", Not claimed yet is what patients still owe.` });
     say(ow, "B3", `"Not claimed yet: KES "&TEXT(SUM(${owedToYou.all("unclaimed")})-${owedToYou.at("unclaimed", 5)},"#,##0")&".  Claims waiting: KES "&TEXT(SUM(${claims.all("waiting")}),"#,##0")&".  Patients owe: KES "&TEXT(${owedToYou.at("unclaimed", 5)},"#,##0")&"."`, { bold: true, color: COLOR.brand });
@@ -505,9 +576,9 @@ export const clinicPack: Template = {
 
     await protect(supplies.draw(wb, { title: "Supplies", hint: "List each medicine or supply once. The white columns fill in from Stock moves.", data: data(demo.supplies), freezeCol: 2 }));
     await protect(moves.draw(wb, { title: "Stock moves", hint: `One line each time stock comes in or goes out. For stock you had before you began, pick "${BROUGHT[1]}".`, data: data(demo.moves) }));
-    await drawExpiring(wb, expiring, moves, setup.ref("alert"));
+    await drawExpiring(wb, expiring, moves, today, setup.ref("alert"));
     await protect(expenses.draw(wb, { title: "Expenses", hint: `${EXPENSES_HINT} Medicines and supplies go on Stock moves.`, data: data(demo.expenses) }));
-    await protect(await pl.draw(wb, { title: "Profit and loss", hint: "Worked out from the other sheets. Nothing to type here.", start: setup.ref("start"), tables: [services, changes, visits, paidLater, claims, supplies, moves, expenses] }));
+    await protect(await pl.draw(wb, { title: "Profit and loss", hint: "Worked out from the other sheets. Nothing to type here.", start: setup.ref("start"), tables: [services, changes, visits, paidLater, claims, answers, supplies, moves, expenses] }));
     await licenceSheet(wb, true);
     return wb;
   },

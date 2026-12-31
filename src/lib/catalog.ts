@@ -187,6 +187,7 @@ export const PRODUCTS: Product[] = [
       { name: "Paid later", what: "Balances patients pay on another day" },
       { name: "Price changes", what: "New prices. Past bills keep the old ones" },
       { name: "Claims", what: "What you claimed, what came back, and days waiting" },
+      { name: "Claim answers", what: "Each payment or rejection, so a claim can be paid in parts" },
       { name: "Owed to you", what: "Unclaimed, waiting and rejected money for each payer" },
       { name: "Clinicians", what: "What each one billed between two dates, and their share" },
       { name: "Supplies and Expiring", what: "What is in stock, what to order and what to use first" },
@@ -230,7 +231,8 @@ export const PRODUCTS: Product[] = [
     updatedOn: "2026-12-30",
     sheets: [
       { name: "Rent roll", what: "Each tenant's balance for any month, with a reminder to send" },
-      { name: "Tenants", what: "Up to 200 tenants in 10 properties, with deposits and raises" },
+      { name: "Tenants", what: "Up to 200 tenants in 10 properties, with deposits" },
+      { name: "Rent changes", what: "Each raise and the month it starts. Past months keep the old rent" },
       { name: "Payments", what: "Rent, water and deposits. An M-Pesa code typed twice is caught" },
       { name: "Money", what: "Rent received, costs, units let and arrears for 12 months" },
       { name: "Rental tax", what: "What to pay KRA each month, and by when" },

@@ -20,6 +20,16 @@ export const PAYE_RATES = {
   nssfRate: 0.06,
   nssfLowerLimit: 9_000,
   nssfUpperLimit: 108_000,
+  /**
+   * How much of overtime and bonuses NSSF is charged on: 1 is all of it. The NSSF
+   * Act (No. 45 of 2013, section 2) leaves "fluctuating emoluments" out of the pay
+   * it is charged on. Legal Notice 80 of 2014 says these are extra earnings not paid
+   * on a fixed basis, "including" leave allowance, "but including bonuses,
+   * commissions, overtime, shift pay, house allowance and service charge". So leave
+   * allowance is out. For overtime and bonuses the words can be read both ways, and
+   * payroll guides disagree. All of it is the higher of the two readings.
+   */
+  nssfShareOfExtras: 1,
   shifRate: 0.0275,
   /** Widely reported, not yet seen in an official SHA document. */
   shifMinimum: 300,
@@ -49,14 +59,17 @@ export const RENTAL_RATES = {
 
 export interface PayInputs {
   basic: number;
-  /** Paid regularly, and overtime. */
+  /** Paid regularly. */
   allowances: number;
+  overtime?: number;
   /**
-   * Bonus, leave allowance and other pay that isn't regular. It is taxed, but
-   * KRA leaves it out of the pay the Housing Levy is charged on: public notice of
-   * 15 August 2023, kra.go.ke/news-center/public-notices/1979-affordable-housing-levy-ahl.
+   * Bonuses and other pay that isn't regular. It is taxed, but KRA leaves it out
+   * of the pay the Housing Levy is charged on: public notice of 15 August 2023,
+   * kra.go.ke/news-center/public-notices/1979-affordable-housing-levy-ahl.
    */
   oneOff?: number;
+  /** Leave allowance. As a bonus, and with no NSSF: see nssfShareOfExtras. */
+  leave?: number;
   pension: number;
   insurance: number;
   mortgageInterest: number;
@@ -80,10 +93,11 @@ export interface PayResult {
  */
 export function calculatePay(i: PayInputs): PayResult {
   const r = PAYE_RATES;
-  const gross = i.basic + i.allowances + (i.oneOff ?? 0);
-  const nssf = Math.min(gross, r.nssfUpperLimit) * r.nssfRate;
+  const { overtime = 0, oneOff = 0, leave = 0 } = i;
+  const gross = i.basic + i.allowances + overtime + oneOff + leave;
+  const nssf = Math.min(i.basic + i.allowances + (overtime + oneOff) * r.nssfShareOfExtras, r.nssfUpperLimit) * r.nssfRate;
   const shif = gross > 0 ? Math.max(gross * r.shifRate, r.shifMinimum) : 0;
-  const housingLevy = (i.basic + i.allowances) * r.housingLevyRate;
+  const housingLevy = (i.basic + i.allowances + overtime) * r.housingLevyRate;
   const pension = Math.min(nssf + i.pension, r.pensionCap, i.basic * r.pensionShareOfBasic);
   const taxable = Math.max(
     0,

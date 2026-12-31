@@ -2,8 +2,8 @@
 // rental income tax.
 //
 // Rent is charged for every month a tenancy covers, by arithmetic on month
-// numbers, so nobody types a rent line. A raise has a start month, which keeps
-// earlier months as they were.
+// numbers, so nobody types a rent line. Each raise is a line of its own with the
+// month it starts, which keeps earlier months as they were.
 import {
   categoryLines, costGroups, dateRules, EXPENSES_HINT, expensesTable, fixCol, inMonth, notIn, PAID_BY, quoted, Report, say,
   Setup, startField, Table, todayField, workingCol, type Line, type ReportLine,
@@ -45,10 +45,17 @@ const today = setup.ref("today");
 /** The month a date falls in, counting the first month of the year as 0. */
 const monthNo = (ref: string) => `((YEAR(${ref})-YEAR(${setup.ref("start")}))*12+MONTH(${ref})-MONTH(${setup.ref("start")}))`;
 
-/** Rent charged on tenant row r from the start of the year to the end of month k. */
+/**
+ * Rent charged on tenant row r from the start of the year to the end of month k:
+ * the first rent for every month, and each raise for the months since it began.
+ * A raise from month s has run for end + 1 - s months, so its share is
+ * (end + 1) x raise, less raise x s, and both can be added up over all raises.
+ */
 const rentTo = (r: number, k: string) => {
   const t = (key: string) => `Tenants!${tenants.at(key, r)}`;
-  return `(MAX(0,MIN(${k},${t("last")})-${t("first")}+1)*${t("rent")}+MAX(0,MIN(${k},${t("last")})-MAX(${t("first")},${t("raise")})+1)*(${t("newRent")}-${t("rent")}))`;
+  const end = `MIN(${k},${t("last")})`;
+  const raises = (key: string) => `SUMIFS(${changes.all(key)},${changes.all("code")},${t("code")},${changes.all("from")},"<="&${end})`;
+  return `(MAX(0,${end}-${t("first")}+1)*${t("rent")}+(${end}+1)*${raises("raise")}-${raises("raiseFrom")})`;
 };
 const owedFor = (r: number, more = "") => [RENT, OTHER].map((f) => `SUMIFS(${payments.all("amount")},${payments.all("code")},Tenants!${tenants.at("code", r)},${payments.all("for")},"${f}"${more})`).join("+");
 const chargedTo = (r: number, more = "") => `SUMIFS(${charges.all("signed")},${charges.all("code")},Tenants!${tenants.at("code", r)}${more})`;
@@ -61,9 +68,8 @@ const tenants: Table = new Table("Tenants", 200, [
   { key: "phone", label: "Phone", width: 14, kind: "code" },
   { key: "from", label: "First month of rent", width: 14, kind: "date" },
   { key: "until", label: "Last day, if left", width: 14, kind: "date" },
-  { key: "rent", label: "Rent a month", width: 13, kind: "money" },
-  { key: "newRent", label: "New rent, if it changes", width: 13, kind: "money" },
-  { key: "newFrom", label: "New rent starts", width: 14, kind: "date" },
+  { key: "rent", label: "First rent a month", width: 13, kind: "money", note: "If this changes later, don't type over it: past months would change too. Add a line on Rent changes, with the month it starts." },
+  { key: "now", label: "Rent now", width: 13, kind: "calc", f: (r) => `IF(${tenants.at("code", r)}="",0,${tenants.at("rent", r)}+SUMIFS(${changes.all("raise")},${changes.all("code")},${tenants.at("code", r)},${changes.all("from")},"<="&${monthNo(today)}))` },
   { key: "open", label: "Owed at the start of the year", width: 14, kind: "money" },
   { key: "held", label: "Deposit held at the start", width: 14, kind: "money" },
   { key: "deposit", label: "Deposit you hold now", width: 14, kind: "calc", f: (r) => `IF(${tenants.at("code", r)}="",0,${tenants.at("held", r)}+SUMIFS(${payments.all("amount")},${payments.all("code")},${tenants.at("code", r)},${payments.all("for")},"${DEPOSIT}")-SUMIFS(${payments.all("amount")},${payments.all("code")},${tenants.at("code", r)},${payments.all("for")},"${BACK}"))` },
@@ -74,16 +80,34 @@ const tenants: Table = new Table("Tenants", 200, [
     [notIn(setup.list("properties"), tenants.at("property", r)), "Pick the property"],
     [`${tenants.at("name", r)}=""`, "Add the tenant's name"],
     [`${tenants.at("rent", r)}=""`, "Add the rent"],
-    [`(${tenants.at("newRent", r)}="")<>(${tenants.at("newFrom", r)}="")`, "New rent needs an amount and a date"],
     [`AND(${tenants.at("until", r)}<>"",${tenants.at("until", r)}<${tenants.at("from", r)})`, "Left before starting?"],
   ], 32),
   // 999 means never.
   workingCol("first", (r) => `IF(${tenants.at("code", r)}="",999,IF(${tenants.at("from", r)}="",0,MAX(0,${monthNo(tenants.at("from", r))})))`),
   workingCol("last", (r) => `IF(${tenants.at("until", r)}="",999,${monthNo(tenants.at("until", r))})`),
-  workingCol("raise", (r) => `IF(OR(${tenants.at("newRent", r)}="",${tenants.at("newFrom", r)}=""),999,${monthNo(tenants.at("newFrom", r))})`),
 ]);
 
 const accountRule = (t: Table, r: number): [string, string] => [notIn(tenants.all("code"), t.at("code", r)), "Account is not on Tenants"];
+const changes: Table = new Table("Rent changes", 500, [
+  { key: "date", label: "From this month", width: 15, kind: "date" },
+  { key: "code", label: "Account no.", width: 13, kind: "pick", list: tenants.all("code"), help: "Add the tenant on the Tenants sheet first." },
+  { key: "rent", label: "New rent a month", width: 15, kind: "money" },
+  { key: "name", label: "Tenant", width: 26, kind: "calc", format: "@", f: (r) => `IF(${changes.at("code", r)}="","",${tenants.find(changes.at("code", r), "code", "name", '""')}&"")` },
+  { key: "was", label: "Rent before that", width: 15, kind: "calc", f: (r) => `IF(${changes.at("key", r)}=0,0,IF(${changes.at("prior", r)}=0,${tenants.find(changes.at("code", r), "code", "rent")}+0,SUMIFS(${changes.all("rent")},${changes.all("key")},${changes.at("prior", r)})))` },
+  fixCol(() => changes, (r) => [
+    ...dateRules(setup, changes, r),
+    accountRule(changes, r),
+    [`${changes.at("rent", r)}=""`, "Add the new rent"],
+  ], 28),
+  // The order they start in. The line number settles a tie, so the lower line counts.
+  workingCol("key", (r) => `IF(OR(${changes.at("date", r)}="",${changes.at("code", r)}="",${changes.at("rent", r)}=""),0,${changes.at("date", r)}*10000+ROW())`),
+  workingCol("prior", (r) => `IF(${changes.at("key", r)}=0,0,SUMPRODUCT(MAX((${changes.all("code")}=${changes.at("code", r)})*(${changes.all("key")}<${changes.at("key", r)})*${changes.all("key")})))`),
+  workingCol("raise", (r) => `IF(${changes.at("key", r)}=0,0,${changes.at("rent", r)}-${changes.at("was", r)})`),
+  // The first month it counts in, and the tenant's last. 999 means never.
+  workingCol("from", (r) => `IF(${changes.at("key", r)}=0,999,MAX(${monthNo(changes.at("date", r))},${tenants.find(changes.at("code", r), "code", "first", "999")}))`),
+  workingCol("last", (r) => `IF(${changes.at("key", r)}=0,0,${tenants.find(changes.at("code", r), "code", "last")})`),
+  workingCol("raiseFrom", (r) => `${changes.at("raise", r)}*${changes.at("from", r)}`),
+]);
 const payments: Table = new Table("Payments", 3_000, [
   { key: "date", label: "Date", width: 14, kind: "date" },
   { key: "code", label: "Account no.", width: 13, kind: "pick", list: tenants.all("code"), help: "Add the tenant on the Tenants sheet first." },
@@ -162,7 +186,7 @@ const money: Report = new Report("Money", [
   { key: "net", label: "Left before tax", strong: true, f: (m) => `${money.ref("in", m)}-${money.ref("running", m)}` },
   { heading: "Units and arrears" },
   { key: "let", label: "Units with a tenant", f: (m) => `SUMPRODUCT(${letIn(m)})`, year: "none" },
-  { key: "charged", label: "Rent charged", f: (m) => `SUMPRODUCT(${letIn(m)}*(${tenants.all("rent")}+(${tenants.all("raise")}<=${no(m)})*(${tenants.all("newRent")}-${tenants.all("rent")})))` },
+  { key: "charged", label: "Rent charged", f: (m) => `SUMPRODUCT(${letIn(m)}*${tenants.all("rent")})+SUMIFS(${changes.all("raise")},${changes.all("from")},"<="&${no(m)},${changes.all("last")},">="&${no(m)})` },
   { key: "chargedOther", label: "Water and other charges", f: (m) => `SUMIFS(${charges.all("signed")},${inMonth(charges, m)})` },
   {
     key: "owed", label: "Tenants owe you at the end of the month", strong: true, year: "none",
@@ -206,9 +230,10 @@ const demo = {
     { code: "A2", property: "Baraka Court", unit: "A2", name: "Peter Example", phone: "0700000002", from: day(2026, 6, 1), rent: 18_000, open: 9_000, held: 18_000 },
     { code: "A3", property: "Baraka Court", unit: "A3", name: "Mary Example", phone: "0700000003", from: day(2024, 1, 1), until: jan(31), rent: 16_500, held: 16_500 },
     { code: "A3-2", property: "Baraka Court", unit: "A3", name: "Ali Example", phone: "0700000004", from: feb(1), rent: 19_000 },
-    { code: "B1", property: "Baraka Court", unit: "B1", name: "Ruth Example", phone: "0700000005", from: day(2023, 9, 1), rent: 24_000, newRent: 26_000, newFrom: feb(1), held: 24_000 },
+    { code: "B1", property: "Baraka Court", unit: "B1", name: "Ruth Example", phone: "0700000005", from: day(2023, 9, 1), rent: 24_000, held: 24_000 },
     { code: "SHOP4", property: "Thika Road Shops", unit: "4", name: "Baraka Office Supplies", phone: "0700000006", from: day(2026, 1, 1), rent: 25_000, held: 50_000 },
   ] as Line[],
+  changes: [{ date: feb(1), code: "B1", rent: 26_000 }] as Line[],
   payments: [
     { date: jan(4), code: "A1", for: RENT, amount: 18_000, paid: "M-Pesa", ref: "TA41EXAMPL" },
     { date: jan(4), code: "A1", for: OTHER, amount: 850, paid: "M-Pesa", ref: "TA41EXAMPL" },
@@ -245,7 +270,8 @@ const checks: ExcelCheck[] = [
     set: [
       { ...setup.cell("today"), value: "2027-06-15" },
       { ...setup.listCell("properties", 0), value: "Court" }, { sheet: "Setup", cell: "I6", value: HOMES },
-      ...tenants.type(1, { code: "A1", property: "Court", unit: "A1", name: "One", from: "2026-05-01", rent: 10_000, newRent: 12_000, newFrom: "2027-04-01", open: 500 }),
+      ...tenants.type(1, { code: "A1", property: "Court", unit: "A1", name: "One", from: "2026-05-01", rent: 10_000, open: 500 }),
+      ...changes.type(1, { date: "2027-04-01", code: "A1", rent: 12_000 }),
       ...tenants.type(2, { code: "A2", property: "Court", unit: "A2", name: "Two", from: "2027-03-01", until: "2027-05-31", rent: 8_000 }),
       ...tenants.type(tenants.rows, { code: "Z9", property: "Court", unit: "Z9", name: "Last", from: "2027-06-01", rent: 7_000 }),
       ...payments.type(1, { date: "2027-02-05", code: "A1", for: RENT, amount: 15_000, paid: "M-Pesa", ref: "TX1" }),
@@ -284,6 +310,32 @@ const checks: ExcelCheck[] = [
     ],
   },
   {
+    name: "a second raise leaves the months of the first one alone",
+    set: [
+      { ...setup.cell("today"), value: "2027-08-20" },
+      ...tenants.type(4, { code: "R1", property: "Court", unit: "R1", name: "Raise", from: "2026-01-01", until: "2027-09-30", rent: 10_000 }),
+      // Typed out of order, and one that starts before its tenant does.
+      ...changes.type(2, { date: "2027-07-01", code: "R1", rent: 14_000 }), ...changes.type(changes.rows, { date: "2027-04-01", code: "R1", rent: 12_000 }),
+      ...changes.type(3, { date: "2027-02-01", code: "A2", rent: 9_000 }),
+      { sheet: ROLL, cell: "C4", value: "2027-07-01" },
+    ],
+    expect: [
+      // January to June: 3 at 10,000 and 3 at 12,000. Then 14,000 for July and August.
+      { ...roll.cell("before", 4), value: 66_000 }, { ...roll.cell("rent", 4), value: 14_000 }, { ...tenants.cell("owes", 4), value: 94_000 }, { ...tenants.cell("now", 4), value: 14_000 },
+      { ...changes.cell("was", 2), value: 12_000 }, { ...changes.cell("was", changes.rows), value: 10_000 }, { ...changes.cell("fix", 2), value: "" },
+      { ...tenants.cell("owes", 2), value: 27_000 },
+      // A1 12,000, Z9 7,000, the shop 30,000 and R1. R1 has left by October.
+      { ...money.cell("charged", 5), value: 61_000 }, { ...money.cell("charged", 6), value: 63_000 }, { ...money.cell("charged", 8), value: 63_000 }, { ...money.cell("charged", 9), value: 49_000 },
+      // In March A2 pays 9,000, and A1 and R1 still pay 10,000.
+      { ...money.cell("charged", 2), value: 59_000 },
+    ],
+  },
+  {
+    name: "of two raises in one month, the lower line counts",
+    set: changes.type(4, { date: "2027-07-01", code: "R1", rent: 15_000 }),
+    expect: [{ ...roll.cell("before", 4), value: 66_000 }, { ...roll.cell("rent", 4), value: 15_000 }, { ...tenants.cell("now", 4), value: 15_000 }],
+  },
+  {
     name: "a property typed twice on Setup is counted once",
     set: [{ ...setup.listCell("properties", 2), value: "Court" }],
     expect: [
@@ -303,7 +355,8 @@ function balance(t: Line, months: number): number {
   for (let m = 0; m < months; m++) {
     const start = day(2027, m + 1, 1);
     const end = day(2027, m + 2, 0);
-    if ((t.from as Date) <= end && (!t.until || (t.until as Date) >= start)) b += t.newFrom && (t.newFrom as Date) <= end ? (t.newRent as number) : (t.rent as number);
+    const raise = demo.changes.filter((c) => c.code === t.code && (c.date as Date) <= end).at(-1);
+    if ((t.from as Date) <= end && (!t.until || (t.until as Date) >= start)) b += (raise ?? t).rent as number;
     b += add(demo.charges, (c) => c.code === t.code && mOf(c) === m && c.what !== DISCOUNT) - add(demo.charges, (c) => c.code === t.code && mOf(c) === m && c.what === DISCOUNT);
     b -= add(demo.payments, (p) => p.code === t.code && mOf(p) === m && isOwed(p));
   }
@@ -345,12 +398,14 @@ export const landlordPack: Template = {
         "On the Tenants sheet, add each tenant with an account number. Use the one they type when they pay to your Paybill, such as the unit.",
         "Add each payment on the Payments sheet. If one payment covers rent and water, use two lines.",
         "Add water bills, late fees and discounts on Other charges. Rent is charged by itself every month.",
+        "When a tenant's rent changes, add a line on Rent changes with the month it starts. Don't type over the first rent on Tenants, or past months change too.",
         "Open Rent roll, pick the month, and send the reminders to those who owe.",
         "Use Rental tax to see what to pay KRA and by when.",
       ],
       sheets: [
         ["Setup", "Your properties and tax rates."],
         ["Tenants", `Everyone who rents from you. Room for ${tenants.rows}.`],
+        ["Rent changes", `New rents, and the month each one starts. Room for ${changes.rows}.`],
         ["Payments", `Rent, water and deposits. Room for ${lines(payments)} lines.`],
         ["Other charges", `Water, late fees, repairs and discounts. Room for ${lines(charges)} lines.`],
         [ROLL, "Each tenant's balance for the month you pick, with a reminder to send."],
@@ -373,6 +428,7 @@ export const landlordPack: Template = {
     const tn = tenants.draw(wb, { title: "Tenants", hint: "One line for each tenant. Keep the line when they leave.", data: data(demo.tenants), freezeCol: 2 });
     say(tn, "B3", `"Tenants owe you KES "&TEXT(SUMIFS(${tenants.all("owes")},${tenants.all("owes")},">0"),"#,##0")&" today. Deposits you hold: KES "&TEXT(SUM(${tenants.all("deposit")}),"#,##0")&"."`, { bold: true, color: COLOR.brand });
     await protect(tn);
+    await protect(changes.draw(wb, { title: "Rent changes", hint: "One line each time a tenant's rent changes. The whole month it starts in is at the new rent.", data: data(demo.changes) }));
     await protect(payments.draw(wb, { title: "Payments", hint: "One line for each payment. Split a payment that covers rent and something else.", data: data(demo.payments) }));
     await protect(charges.draw(wb, { title: "Other charges", hint: "Anything a tenant owes besides rent. A discount takes money off.", data: data(demo.charges) }));
 
@@ -390,7 +446,7 @@ export const landlordPack: Template = {
     await protect(ro);
 
     await protect(expenses.draw(wb, { title: "Expenses", hint: `${EXPENSES_HINT} Pick a property only if the cost belongs to one.`, data: data(demo.expenses) }));
-    await protect(await money.draw(wb, { title: "Money", hint: "Rent counts in the month you receive it. Nothing to type here.", start: setup.ref("start"), tables: [tenants, payments, charges, expenses] }));
+    await protect(await money.draw(wb, { title: "Money", hint: "Rent counts in the month you receive it. Nothing to type here.", start: setup.ref("start"), tables: [tenants, changes, payments, charges, expenses] }));
     await protect(properties.draw(wb, { title: "Properties", hint: "Costs that belong to no single property are left out here, and are on the Money sheet." }));
 
     const tx = tax.draw(wb, { title: "Monthly rental income tax", hint: "For homes only, on the rent you received in the month. Type the date once you have paid." });

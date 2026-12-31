@@ -190,7 +190,7 @@ function shop(k: Kind): Template {
       [`AND(${sales.at("amount", r)}=0,NOT(${isLoss(sales.at("how", r))}))`, "Add a price"],
       ...only<[string, string]>(pharmacy, () => [[`AND(${sales.at("ref", r)}="",NOT(${isLoss(sales.at("how", r))}),${ofProduct(sales, r, "legal", '""')}="${PRESCRIPTION}")`, "Write the prescription number"]]),
       ...only<[string, string]>(!pharmacy, () => [[`AND(${sales.at("how", r)}="${CREDIT}",${notIn(people.all("name"), sales.at("ref", r))})`, "Pick the customer"]]),
-      [`${sales.at("soFar", r)}>${ofProduct(sales, r, "came")}`, "More than you had in stock"],
+      [`${sales.at("wentBy", r)}>${sales.at("cameBy", r)}`, "More than you had in stock"],
       ...only(pharmacy, () => laterRules(sales, r, "how")),
     ], 30),
     pos(() => sales),
@@ -198,6 +198,10 @@ function shop(k: Kind): Template {
     { ...onDate(() => sales, "price"), key: "priceList" },
     { ...onDate(() => sales, "packPrice"), key: "packPriceList" },
     workingCol("soFar", (r) => `IF(${sales.at("units", r)}=0,0,SUMIFS(${sales.upTo("units", r)},${sales.upTo("item", r)},${sales.at("item", r)}))`),
+    // What had gone and what had come by the day of the sale, so a later delivery can't hide that there was too little.
+    workingCol("when", (r) => `N(${sales.at("date", r)})`),
+    workingCol("wentBy", (r) => `IF(${sales.at("units", r)}=0,0,${sales.at("units", r)}+SUMIFS(${sales.all("units")},${sales.all("item")},${sales.at("item", r)},${sales.all("when")},"<"&${sales.at("when", r)})+SUMIFS(${sales.above("units", r)},${sales.above("item", r)},${sales.at("item", r)},${sales.above("when", r)},${sales.at("when", r)}))`),
+    workingCol("cameBy", (r) => `IF(${sales.at("units", r)}=0,0,SUMIFS(${stockIn.all("units")},${stockIn.all("item")},${sales.at("item", r)},${stockIn.all("when")},"<="&${sales.at("when", r)}))`),
   ]);
 
   // Suppliers for a pharmacy, customers for a shop: the same running account.
@@ -259,7 +263,10 @@ function shop(k: Kind): Template {
     { key: "net", label: "Profit before tax", strong: true, f: (m) => `${pl.ref("gross", m)}-${pl.sum("lost0", `lost${k.losses.length - 1}`, m)}-${pl.ref("running", m)}` },
     { heading: "Not in the profit" },
     { key: "bought", label: "Stock bought", f: (m) => `SUMIFS(${stockIn.all("cost")},${inMonth(stockIn, m)})-SUMIFS(${stockIn.all("cost")},${stockIn.all("paid")},"${HAD_IT}",${inMonth(stockIn, m)})` },
-    { key: "later", label: pharmacy ? "Sales not paid yet" : "Sold on credit", f: (m) => `SUMIFS(${sales.all("amount")},${sales.all("how")},"${saleLater}",${inMonth(sales, m)}${pharmacy ? `,${sales.all("laterOn")},""` : ""})` },
+    pharmacy
+      // Every sale still unpaid on the month's last day, so a payment changes only the months from its own date.
+      ? { key: "later", label: "Sales not paid by the end of the month", year: "none", f: (m) => { const upTo = `SUMIFS(${sales.all("amount")},${sales.all("how")},"${NOT_PAID}",${sales.all("date")},"<"&EDATE(${m}$5,1)`; return `IF(${m}$5>${today},0,${upTo})-${upTo},${sales.all("laterOn")},"<"&EDATE(${m}$5,1),${sales.all("laterOn")},">0"))`; } }
+      : { key: "later", label: "Sold on credit", f: (m) => `SUMIFS(${sales.all("amount")},${sales.all("how")},"${CREDIT}",${inMonth(sales, m)})` },
     ...categoryLines(setup, "other", expenses),
   ]);
 
@@ -500,7 +507,7 @@ function shop(k: Kind): Template {
       ],
       expect: [
         { sheet: DAY, cell: "C8", value: pharmacy ? 120 : 0 }, { sheet: DAY, cell: "C9", value: pharmacy ? 0 : -300 }, { sheet: DAY, cell: `C${DAY_NET}`, value: pharmacy ? 50 : -370 },
-        { ...pl.cell("later", 6), value: 0 }, { ...pl.cell("sales", 6), value: 120 },
+        { ...pl.cell("sales", 6), value: 120 },
         { ...expenses.cell("fix", 2), value: "" }, { ...expenses.cell("fix", 3), value: `Paid later is for ${NOT_PAID}` },
       ],
     },
@@ -512,6 +519,28 @@ function shop(k: Kind): Template {
         ...only(pharmacy, () => [{ sheet: DAY, cell: `C${DAY_NET + 7}`, value: 120 }]),
       ],
     },
+    {
+      name: "a delivery that came later doesn't hide a sale of stock that wasn't there",
+      set: [
+        ...P.type(6, { name: "Chain", price: 30, ...base }),
+        ...sales.type(18, { date: "2027-01-05", item: "Chain", by: "Unit", qty: 4, how: "Cash" }),
+        ...sales.type(19, { date: "2027-02-03", item: "Chain", by: "Unit", qty: 6, how: "Cash" }),
+        // Typed below a later sale, and still fine: 5 of February's 10 were left.
+        ...sales.type(20, { date: "2027-02-02", item: "Rope", by: "Unit", qty: 1, how: "Cash" }),
+        ...stock(12, "2027-02-01", "Chain", "Unit", 10, 200),
+      ],
+      expect: [{ ...sales.cell("fix", 18), value: "More than you had in stock" }, { ...sales.cell("fix", 19), value: "" }, { ...sales.cell("fix", 20), value: "" }],
+    },
+    ...only<ExcelCheck>(pharmacy, () => [{
+      name: "a sale paid later counts as unpaid at the end of each month until then",
+      set: [
+        { ...setup.cell("today"), value: "2027-08-15" },
+        ...sales.type(21, { date: "2027-05-05", item: "Rope", by: "Unit", qty: 2, how: NOT_PAID, laterOn: "2027-07-02", laterBy: "Cash" }),
+        ...sales.type(22, { date: "2027-06-05", item: "Rope", by: "Unit", qty: 1, how: NOT_PAID }),
+      ],
+      // The 4 of 5 July were paid on the 10th, so they are never here.
+      expect: [[3, 0], [4, 60], [5, 90], [6, 30], [7, 30], [8, 0]].map(([m, value]) => ({ ...pl.cell("later", m), value })),
+    }]),
     {
       name: "a cost category typed twice on Setup is counted once",
       set: [{ sheet: "Setup", cell: `F${setup.groupRows("running").at(-1)}`, value: "Rent" }],
@@ -572,7 +601,7 @@ function shop(k: Kind): Template {
       await protect(stockIn.draw(wb, { title: "Stock in", hint: `One line for each product in a delivery. Stock you had before you began: pick "${HAD_IT}".`, data: data(d.stockIn) }));
       await protect(sales.draw(wb, { title: "Sales and stock out", hint: "One line for each product sold, or lost. Keep the lines in date order.", data: data(d.sales) }));
       if (pharmacy) {
-        await drawExpiring(wb, expiring, stockIn, setup.ref("alert"));
+        await drawExpiring(wb, expiring, stockIn, today, setup.ref("alert"));
       }
       const pp = people.draw(wb, { title: people.sheet, hint: pharmacy ? "What you owe, from Stock in lines marked On credit." : "What they owe, from Sales lines marked On credit.", data: data(d.people), freezeCol: 2 });
       say(pp, "B3", `"${pharmacy ? "You owe" : "Customers owe you"} KES "&TEXT(SUM(${people.all("owes")}),"#,##0")&".  ${pharmacy ? "Overdue" : "Older than 30 days"}: KES "&TEXT(SUM(${people.all("late")}),"#,##0")&"."`, { bold: true, color: COLOR.brand });

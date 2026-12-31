@@ -4,10 +4,11 @@ import {
   addSheet, banner, calc, choose, COLOR, column, day, FORMAT, headers, input, licenceSheet, newWorkbook, onlyAmounts,
   onlyDates, onlyOnce, protect, startSheet, text, warnWhenFilled, type Sheet, type Template,
 } from "./kit";
-import { repeats } from "./blocks";
+import { repeats, tableRows } from "./blocks";
+import { VAT_RATE } from "./rates";
 
 const FIRST = 5;
-const ROWS = 1_500;
+const ROWS = tableRows(1_500);
 const LAST = FIRST + ROWS - 1;
 const UNPAID = "Not paid yet";
 
@@ -164,7 +165,7 @@ export const monthlyBooks: Template = {
     field(4, "Business name", demo ? "Baraka Office Supplies" : null);
     field(5, "First month of your year", day(2027, 1, 1), FORMAT.month);
     field(6, "Registered for VAT?", demo ? "Yes" : "No");
-    field(7, "VAT rate", 0.16, "0%");
+    field(7, "VAT rate", VAT_RATE, "0%");
     choose(setup, "C6", '"Yes,No"');
     onlyDates(setup, "C5");
     text(setup, "B9", "Type the first month as its first day, like 1/1/2027.", { color: COLOR.muted });

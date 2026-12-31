@@ -1,7 +1,7 @@
 // The two shared formulas that are hardest to check by eye, compared with a plain
 // day-by-day simulation on random stock and random price changes.
 import { expect, it } from "vitest";
-import { asOf, batchCols, changesTable, Setup, startField, Table, workingCol, type Line } from "./blocks";
+import { asOf, batchCols, changesTable, drawExpiring, expiringTable, Setup, startField, Table, workingCol, type Line } from "./blocks";
 import { open } from "./engine";
 import { day, newWorkbook } from "./kit";
 
@@ -60,6 +60,20 @@ it("what is left of each batch agrees with using up the shelf day by day", () =>
     expect(jumps).toBe(true); // or the hard part of the formula wasn't tried
     expect(got, `seed ${seed}`).toEqual(want);
   }
+});
+
+it("the totals over the expiring list count every batch, even those it has no room for", async () => {
+  const batches: Table = new Table("In", 120, [
+    { key: "item", label: "Item", width: 10, kind: "text" }, { key: "batch", label: "Batch", width: 10, kind: "code" }, { key: "expiry", label: "Expiry", width: 10, kind: "date" },
+    { key: "remain", label: "Left", width: 10, kind: "count" }, { key: "each", label: "Each", width: 10, kind: "money" }, { key: "soon", label: "Soon", width: 10, kind: "count" }, { key: "rank", label: "Rank", width: 10, kind: "count" },
+  ]);
+  const wb = newWorkbook();
+  // 101 that expired by day 9, 9 that expire after it, and 10 that are not close.
+  batches.draw(wb, { title: "In", hint: "", data: Array.from({ length: 120 }, (_, i) => ({ item: "A", batch: `B${i}`, expiry: on(i < 101 ? 9 : 20), remain: 2, each: 5, soon: i < 110 ? 1 : 0, rank: i < 110 ? i + 1 : 0 })) });
+  const today = String((+on(9) - Date.UTC(1899, 11, 30)) / 86_400_000);
+  const list = expiringTable(() => batches, today, "Take off the shelf");
+  await drawExpiring(wb, list, batches, today, "90");
+  expect(open(wb).value("Expiring", 3, 2)).toBe("Expired: KES 1,010.  Expiring in the next 90 days: KES 90.  There are more than the 100 shown.");
 });
 
 it("a price is the last one that started on or before the day", () => {

@@ -5,7 +5,7 @@
 // raise or a new rate is typed once, in the month it starts, and the months
 // already paid stay as they were.
 import {
-  quoted, Report, say, Setup, Table, type Col, type Line, type ReportLine,
+  notIn, quoted, Report, say, Setup, Table, type Col, type Line, type ReportLine,
 } from "./blocks";
 import {
   addSheet, banner, BOX, calc, choose, COLOR, column, day, FORMAT, headers, input, licenceSheet, newWorkbook,
@@ -14,6 +14,7 @@ import {
 import { calculatePay, PAYE_RATES as R, type PayInputs } from "./rates";
 
 const STAFF = 50;
+const PAY_WAYS = ["M-Pesa", "Bank", "Cash"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const TAB = MONTHS.map((m) => m.slice(0, 3));
 
@@ -36,6 +37,7 @@ const RATE_ROWS = [
   { key: "nssfRate", label: "NSSF, employee and employer each", value: R.nssfRate, format: FORMAT.rate },
   { key: "nssfLow", label: "NSSF lower limit (Tier I)", value: R.nssfLowerLimit, format: "#,##0" },
   { key: "nssfHigh", label: "NSSF upper limit (Tier II)", value: R.nssfUpperLimit, format: "#,##0" },
+  { key: "nssfExtra", label: "NSSF: share of overtime and bonuses it is charged on", value: R.nssfShareOfExtras, format: "0%" },
   { key: "shifRate", label: "SHIF, employee only", value: R.shifRate, format: FORMAT.rate },
   { key: "shifMin", label: "SHIF, least in a month", value: R.shifMinimum, format: "#,##0" },
   { key: "levy", label: "Housing Levy, employee and employer each", value: R.housingLevyRate, format: FORMAT.rate },
@@ -67,7 +69,7 @@ const staff: Table = new Table("Staff", STAFF, [
   { key: "from", label: "Started", width: 13, kind: "date" },
   { key: "until", label: "Last day, if left", width: 13, kind: "date" },
   { key: "relief", label: "Personal relief here?", width: 11, kind: "pick", list: quoted(["Yes", "No"]), help: "No if this person claims the relief at another job." },
-  { key: "by", label: "Paid by", width: 11, kind: "pick", list: quoted(["M-Pesa", "Bank", "Cash"]) },
+  { key: "by", label: "Paid by", width: 11, kind: "pick", list: quoted(PAY_WAYS) },
   { key: "account", label: "Phone, or bank and account", width: 28, kind: "code" },
   { key: "basic", label: "Basic pay", width: 13, kind: "money" },
   { key: "allow", label: "Regular allowances", width: 13, kind: "money" },
@@ -77,12 +79,16 @@ const staff: Table = new Table("Staff", STAFF, [
   { key: "mortgage", label: "Mortgage interest, for relief", width: 14, kind: "money" },
   { key: "loans", label: "Loan, SACCO, HELB", width: 13, kind: "money" },
   {
-    key: "fix", label: "Fix this", width: 26, kind: "calc", format: "@", warn: true,
+    key: "fix", label: "Fix this", width: 30, kind: "calc", format: "@", warn: true,
     f: (r) => {
       const c = (k: string) => staff.at(k, r);
-      return `IF(AND(${c("no")}="",${c("name")}="",${c("basic")}=""),"",IF(${c("name")}="","Add the name",IF(COUNTIF(${staff.all("name")},${c("name")})>1,"This name is listed twice",IF(${c("pin")}="","Add the KRA PIN",IF(${c("relief")}="","Personal relief: Yes or No?",IF(${c("by")}="","Pick how they are paid",IF(${c("basic")}="","Add the basic pay",IF(AND(${c("until")}<>"",${c("until")}<${c("from")}),"Left before starting?",""))))))))`;
+      // Compared cell by cell, because COUNTIF takes the staff numbers 1 and 001 for the same one.
+      const twice = (k: string) => `SUMPRODUCT(--(${staff.all(k)}=${c(k)}))>1`;
+      return `IF(AND(${c("no")}="",${c("name")}="",${c("basic")}=""),"",IF(${c("name")}="","Add the name",IF(${twice("label")},"Listed twice? Add staff numbers",IF(AND(${c("no")}<>"",${twice("no")}),"Staff no. is used twice",IF(${c("pin")}="","Add the KRA PIN",IF(${c("relief")}="","Personal relief: Yes or No?",IF(${c("by")}="","Pick how they are paid",IF(${c("basic")}="","Add the basic pay",IF(AND(${c("until")}<>"",${c("until")}<${c("from")}),"Left before starting?","")))))))))`;
     },
   },
+  // Two people can share a name, so a person is picked by name and staff number.
+  { key: "label", label: "Working", width: 10, kind: "calc", format: "@", hidden: true, f: (r) => `IF(${staff.at("name", r)}="","",${staff.at("name", r)}&IF(${staff.at("no", r)}="",""," ("&${staff.at("no", r)}&")"))` },
 ]);
 
 // --- One sheet for each month ---------------------------------------------------------
@@ -101,11 +107,12 @@ const months: Table[] = MONTHS.map((_, m) => {
   const stepRange = `Rates!$${rateCol(m)}$${STEP_FIRST}:$${rateCol(m)}$${STEP_FIRST + 4}`;
   const ifOn = (r: number, f: string) => `IF(${at("on", r)}=0,0,${f})`;
   return new Table(TAB[m], STAFF, [
-    { key: "name", label: "Name", width: 26, kind: "calc", format: "@", f: (r) => `${who("name", r)}&""` },
+    { key: "name", label: "Name", width: 28, kind: "calc", format: "@", f: (r) => `${who("label", r)}&""` },
     runsOn("basic", "Basic pay"),
     runsOn("allow", "Regular allowances"),
     { key: "extra", label: "Overtime", width: 13, kind: "money" },
-    { key: "oneOff", label: "Bonus, leave allowance", width: 13, kind: "money" },
+    { key: "oneOff", label: "Bonus", width: 13, kind: "money" },
+    { key: "leave", label: "Leave allowance", width: 13, kind: "money" },
     { key: "days", label: "Unpaid days", width: 9, kind: "count" },
     runsOn("pension", "Pension besides NSSF"),
     runsOn("medical", "Retirement medical fund"),
@@ -114,21 +121,25 @@ const months: Table[] = MONTHS.map((_, m) => {
     runsOn("loans", "Loan, SACCO, HELB"),
     { key: "advance", label: "Advance, other deductions", width: 13, kind: "money" },
     { key: "claims", label: "Personal relief here?", width: 11, kind: "pick", list: quoted(["Yes", "No"]), help: "No if this person claims the relief at another job.", start: (r) => `${before(m === 0 ? "relief" : "claims", r)}&""` },
-    money("gross", "Gross pay", (r) => ifOn(r, `ROUND((${at("basic", r)}+${at("allow", r)})*${share(r)}+${at("extra", r)}+${at("oneOff", r)},2)`), true),
-    money("nssf", "NSSF", (r) => `ROUND(MIN(${at("gross", r)},${rate("nssfHigh", m)})*${rate("nssfRate", m)},2)`),
+    money("gross", "Gross pay", (r) => ifOn(r, `ROUND((${at("basic", r)}+${at("allow", r)})*${share(r)}+${at("extra", r)}+${at("oneOff", r)}+${at("leave", r)},2)`), true),
+    money("nssf", "NSSF", (r) => `ROUND(MIN(${at("nssfPay", r)},${rate("nssfHigh", m)})*${rate("nssfRate", m)},2)`),
     money("shif", "SHIF", (r) => `IF(${at("gross", r)}>0,ROUND(MAX(${at("gross", r)}*${rate("shifRate", m)},${rate("shifMin", m)}),2),0)`),
-    // KRA charges it on basic pay and regular allowances, so not on a bonus. See rates.ts.
-    money("levy", "Housing Levy", (r) => ifOn(r, `ROUND((${at("gross", r)}-${at("oneOff", r)})*${rate("levy", m)},2)`)),
+    // KRA charges it on basic pay and regular allowances, so not on a bonus or leave allowance. See rates.ts.
+    money("levy", "Housing Levy", (r) => ifOn(r, `ROUND((${at("gross", r)}-${at("oneOff", r)}-${at("leave", r)})*${rate("levy", m)},2)`)),
     money("paye", "PAYE", (r) => `ROUND(MAX(0,${at("tax", r)}-${at("relief", r)}-${at("insRelief", r)}),2)`),
     money("other", "Other deductions", (r) => ifOn(r, `${at("pension", r)}+${at("medical", r)}+${at("loans", r)}+${at("advance", r)}`)),
     money("net", "Net pay", (r) => `${at("gross", r)}-SUM(${at("nssf", r)}:${at("other", r)})`, true),
+    { key: "by", label: "Paid by", width: 11, kind: "pick", list: quoted(PAY_WAYS), start: (r) => `${before("by", r)}&""` },
+    { key: "account", label: "Phone, or bank and account", width: 28, kind: "code", start: (r) => `${before("account", r)}&""` },
     money("employer", "Employer pays on top", (r) => `${at("nssf", r)}+${at("levy", r)}+IF(${at("gross", r)}>0,${rate("nita", m)},0)`),
     {
       key: "fix", label: "Fix this", width: 32, kind: "calc", format: "@", warn: true,
       // The Employment Act keeps deductions to two thirds of the pay.
-      f: (r) => `IF(${at("on", r)}=0,"",IF(${at("net", r)}<0,"Deductions are more than the pay",IF(ROUND(${at("net", r)}*3,2)<${at("gross", r)},"Take-home is under a third of pay",IF(${at("days", r)}>${setup.ref("days")},"More unpaid days than working days",""))))`,
+      f: (r) => `IF(${at("on", r)}=0,"",IF(${at("net", r)}<0,"Deductions are more than the pay",IF(ROUND(${at("net", r)}*3,2)<${at("gross", r)},"Take-home is under a third of pay",IF(${at("days", r)}>${setup.ref("days")},"More unpaid days than working days",IF(${notIn(`{${PAY_WAYS.map((w) => `"${w}"`).join(",")}}`, at("by", r))},"Pick how they are paid","")))))`,
     },
     working("on", (r) => `IF(${who("name", r)}="",0,IF(AND(${who("from", r)}<=EOMONTH(${start},0),OR(${who("until", r)}="",${who("until", r)}>=${start})),1,0))`),
+    // The pay NSSF is charged on: not leave allowance, and overtime and bonuses by the share on Rates. See rates.ts.
+    working("nssfPay", (r) => ifOn(r, `${at("gross", r)}-${at("leave", r)}-(1-${rate("nssfExtra", m)})*(${at("extra", r)}+${at("oneOff", r)})`)),
     working("cut", (r) => ifOn(r, `ROUND((${at("basic", r)}+${at("allow", r)})*(1-${share(r)}),2)`)),
     // The pension limit is a share of the basic pay actually paid.
     working("penOk", (r) => `MIN(${at("nssf", r)}+${ifOn(r, at("pension", r))},${rate("penCap", m)},${at("basic", r)}*${share(r)}*${rate("penShare", m)})`),
@@ -147,6 +158,8 @@ const MONTH_NO = `'${END}'!$C$5`;
 const chosen = (key: string, r: number) => `CHOOSE(${MONTH_NO},${months.map((t, m) => `${TAB[m]}!${t.at(key, r)}`).join(",")})`;
 const chosenRate = (key: string) => `INDEX(Rates!$C$${rateRow(key)}:$N$${rateRow(key)},1,${MONTH_NO})`;
 const fromMonth = (key: string, label: string, width = 13, hidden = false): Col => ({ key, label, width, kind: "calc", hidden, f: (r) => `IF(${returns.at("on", r)}=0,0,${chosen(key, r)})` });
+/** Words from the month's sheet, so a later change leaves an older month's figures alone. */
+const wordsFromMonth = (key: string, label: string, width: number): Col => ({ ...fromMonth(key, label, width), format: "@", f: (r) => `IF(${returns.at("on", r)}=0,"",${chosen(key, r)}&"")` });
 const fromStaff = (key: string, label: string, width: number): Col => ({ key, label, width, kind: "calc", format: "@", f: (r) => `IF(${returns.at("on", r)}=0,"",Staff!${staff.at(key, r)}&"")` });
 
 // The columns from the PIN to the PAYE follow the order of KRA's guide to sheet B.
@@ -164,16 +177,16 @@ const returns: Table = new Table("Returns", STAFF, [
   { ...fromMonth("paye", "PAYE"), bold: true },
   fromStaff("id", "ID number", 13),
   fromStaff("nssf", "NSSF number", 14),
-  { key: "tier1", label: "NSSF Tier I, both shares", width: 13, kind: "calc", f: (r) => `2*ROUND(MIN(${returns.at("gross", r)},${chosenRate("nssfLow")})*${chosenRate("nssfRate")},2)` },
+  { key: "tier1", label: "NSSF Tier I, both shares", width: 13, kind: "calc", f: (r) => `2*ROUND(MIN(${returns.at("nssfPay", r)},${chosenRate("nssfLow")})*${chosenRate("nssfRate")},2)` },
   { key: "tier2", label: "NSSF Tier II, both shares", width: 13, kind: "calc", f: (r) => `2*${returns.at("nssfOwn", r)}-${returns.at("tier1", r)}` },
   fromStaff("sha", "SHA number", 16),
   { ...fromMonth("net", "Net pay"), bold: true },
-  fromStaff("by", "Paid by", 10),
-  fromStaff("account", "Phone, or bank and account", 28),
+  wordsFromMonth("by", "Paid by", 10),
+  wordsFromMonth("account", "Phone, or bank and account", 28),
   { key: "on", label: "Working", width: 10, kind: "calc", hidden: true, f: (r) => `IF(${chosen("gross", r)}+ABS(${chosen("net", r)})>0,1,0)` },
   { key: "slot", label: "Working", width: 10, kind: "calc", hidden: true, f: (r) => `IF(${returns.at("on", r)}=0,0,SUM(${returns.upTo("on", r)}))` },
   { key: "nssfOwn", label: "Working", width: 10, kind: "calc", hidden: true, f: (r) => `IF(${returns.at("on", r)}=0,0,${chosen("nssf", r)})` },
-  ...["basic", "allow", "extra", "oneOff", "cut", "pension", "loans", "advance"].map((k) => fromMonth(k, "Working", 10, true)),
+  ...["basic", "allow", "extra", "oneOff", "leave", "cut", "nssfPay", "pension", "loans", "advance"].map((k) => fromMonth(k, "Working", 10, true)),
   { ...fromStaff("no", "Working", 10), hidden: true },
 ]);
 const total = (key: string) => `SUM(${returns.all(key)})`;
@@ -233,11 +246,11 @@ const p9Cols: [string, number, (m: number, r: number) => string][] = [
 const P9_FIRST = 10;
 /** Month 12 is the total. */
 const p9Cell = (label: string, month: number) => ({ sheet: P9, cell: `${column(3 + p9Cols.findIndex((c) => c[0] === label))}${P9_FIRST + month}` });
-/** One employee's figure for month m, 0 to 11. */
+/** One employee's figure for month m, 0 to 11. Zero until someone on the list is picked. */
 const ofMonth = (m: number, key: string): string => {
   const x = (k: string) => `INDEX(${months[m].all(k)},$C$5)`;
-  if (key === "basicPaid") return `IF(${x("on")}=0,0,ROUND(${x("basic")}*(1-MIN(1,${x("days")}/${setup.ref("days")})),2))`;
-  return `N(${x(key)})`;
+  if (key === "basicPaid") return `IF($C$5=0,0,IF(${x("on")}=0,0,ROUND(${x("basic")}*(1-MIN(1,${x("days")}/${setup.ref("days")})),2)))`;
+  return `IF($C$5=0,0,N(${x(key)}))`;
 };
 
 // --- Demo and checks -----------------------------------------------------------------------------
@@ -315,16 +328,62 @@ const checks: ExcelCheck[] = [
     ],
   },
   {
-    name: "no Housing Levy on a bonus, but it is taxed; overtime carries both",
+    name: "Housing Levy and NSSF on a bonus, overtime and leave allowance, which are all taxed",
     set: [
-      ...hire(10, 50_000), ...hire(11, 50_000),
+      ...hire(10, 50_000), ...hire(11, 50_000), ...hire(12, 50_000), ...hire(13, 5_000), { ...months[0].cell("leave", 12), value: 10_000 }, { ...months[0].cell("leave", 13), value: 10_000 },
       { ...months[0].cell("oneOff", 10), value: 10_000 }, { ...months[0].cell("extra", 11), value: 10_000 },
     ],
     expect: [
       { ...months[0].cell("gross", 10), value: 60_000 }, { ...months[0].cell("levy", 10), value: 750 }, ...line(0, 10, pay(50_000, { oneOff: 10_000 })),
-      { ...months[0].cell("levy", 11), value: 900 }, ...line(0, 11, pay(50_000, { allowances: 10_000 })),
+      { ...months[0].cell("levy", 11), value: 900 }, ...line(0, 11, pay(50_000, { overtime: 10_000 })),
       { ...months[1].cell("gross", 10), value: 50_000 },
+      { ...months[0].cell("nssf", 10), value: 3_600 }, { ...months[0].cell("nssf", 11), value: 3_600 },
+      // Leave allowance: NSSF 3,000, SHIF 1,650 and levy 750 leave 54,600 to tax, which is 11,163.35 less the relief.
+      { ...months[0].cell("nssf", 12), value: 3_000 }, { ...months[0].cell("paye", 12), value: 8_763.35 }, ...line(0, 12, pay(50_000, { leave: 10_000 })),
+      // 6% of 5,000 from each side, all of it under the lower limit.
+      { ...returns.cell("tier1", 13), value: 600 }, { ...returns.cell("tier2", 13), value: 0 },
     ],
+  },
+  {
+    name: "NSSF can leave out overtime and bonuses from one month on",
+    set: [
+      { sheet: "Rates", cell: `${rateCol(11)}${rateRow("nssfExtra")}`, value: 0 },
+      ...[10, 11].flatMap((m) => [{ ...months[m].cell("extra", 3), value: 4_000 }, { ...months[m].cell("oneOff", 3), value: 2_000 }]),
+    ],
+    // 6% of 30,000, then of 24,000.
+    expect: [{ ...months[10].cell("nssf", 3), value: 1_800 }, { ...months[11].cell("nssf", 3), value: 1_440 }, { ...months[11].cell("gross", 3), value: 30_000 }],
+  },
+  {
+    name: "a new way of being paid starts in its month, and the months before keep the old one",
+    set: [{ ...months[6].cell("by", 9), value: "Bank" }, { ...months[6].cell("account", 9), value: "Example Bank 1" }, { sheet: END, cell: "C4", value: "January" }],
+    expect: [
+      { ...months[5].cell("by", 9), value: "M-Pesa" }, { ...months[11].cell("by", 9), value: "Bank" }, { ...months[11].cell("account", 9), value: "Example Bank 1" },
+      { ...endCell("Net pay by bank"), value: 0 }, { ...returns.cell("by", 9), value: "M-Pesa" },
+    ],
+  },
+  {
+    name: "and the month end follows the month that is picked",
+    set: [{ sheet: END, cell: "C4", value: "August" }, { ...months[7].cell("by", 8), value: "Cheque" }],
+    expect: [
+      { ...returns.cell("by", 9), value: "Bank" }, { ...returns.cell("account", 9), value: "Example Bank 1" }, { ...months[7].cell("fix", 8), value: "Pick how they are paid" },
+      { sheet: END, cell: `B${PAY_TOTAL + 1}`, value: "The total doesn't match the pay. Check that everyone on the Aug sheet has a Paid by." },
+    ],
+  },
+  {
+    name: "two people with one name are told apart by staff number",
+    set: [
+      ...hire(14, 30_000, { name: "Same Name", no: "001" }), ...hire(15, 40_000, { name: "Same Name", no: "1" }), ...hire(16, 20_000, { no: "7" }), ...hire(17, 20_000, { no: "7" }),
+      ...hire(18, 20_000, { name: "Twin" }), ...hire(19, 20_000, { name: "Twin" }), { sheet: P9, cell: "C4", value: "Same Name (1)" },
+    ],
+    expect: [
+      { ...p9Cell("A. Basic pay", 0), value: 40_000 }, { ...p9Cell("A. Basic pay", 12), value: 480_000 }, { ...staff.cell("fix", 14), value: "" }, { ...staff.cell("fix", 15), value: "" },
+      { ...staff.cell("fix", 17), value: "Staff no. is used twice" }, { ...staff.cell("fix", 19), value: "Listed twice? Add staff numbers" }, { ...months[0].cell("name", 15), value: "Same Name (1)" },
+    ],
+  },
+  {
+    name: "P9 figures show nobody's pay when the name is not on Staff",
+    set: [{ sheet: P9, cell: "C4", value: "Same Name" }],
+    expect: [{ ...p9Cell("D. Total gross pay", 12), value: 0 }, { ...p9Cell("O. PAYE", 12), value: 0 }, { sheet: P9, cell: "B6", value: "Pick a person from the list." }],
   },
   {
     name: "personal relief can stop in one month and leaves earlier months alone",
@@ -377,7 +436,7 @@ const demoChecks: ExcelCheck[] = [
   },
   {
     name: "P9 figures for one person over the year",
-    set: [{ sheet: P9, cell: "C4", value: "Achieng Example" }],
+    set: [{ sheet: P9, cell: "C4", value: "Achieng Example (001)" }],
     expect: [
       { ...p9Cell("A. Basic pay", 12), value: 85_000 * 12 }, { ...p9Cell("D. Total gross pay", 12), value: 1_200_000 },
       { ...p9Cell("E1. 30% of A", 0), value: 25_500 }, { ...p9Cell("E2. Pension paid", 0), value: 10_000 }, { ...p9Cell("J. Total deductions", 0), value: 14_250 },
@@ -401,8 +460,8 @@ export const payrollRegister: Template = {
       steps: [
         "On the Setup sheet, type your business details.",
         "On the Staff sheet, add each person once, with the pay and regular deductions they start with.",
-        "Open the month's sheet. Add overtime, bonuses, unpaid days and advances. Everything else is worked out.",
-        "When someone's pay changes, or they start or stop claiming personal relief with you, type it on the sheet of the month it starts. Later months follow, and earlier months stay as they were.",
+        "Open the month's sheet. Add overtime, bonuses, leave allowance, unpaid days and advances. Everything else is worked out.",
+        "When someone's pay changes, or how you pay them, or they start or stop claiming personal relief with you, type it on the sheet of the month it starts. Later months follow, and earlier months stay as they were.",
         `On ${END}, pick the month to see what to pay KRA, NSSF, SHA and each person. Then print the Payslips sheet.`,
         "Each month, check the Rates sheet. A new rate goes in the month it starts, and later months follow.",
       ],
@@ -421,7 +480,8 @@ export const payrollRegister: Template = {
         `Rates checked on ${R.checkedOn}. Only January is marked as checked: NSSF limits normally change every February, and a law to change PAYE bands was expected in Parliament in 2027.`,
         "It is for staff who live in Kenya and are paid monthly in cash. It doesn't cover casual workers, non-residents, benefits such as a car or housing, disability exemptions, gratuity or lump sums.",
         "The Returns sheet follows the order of KRA's guide to its PAYE return, for typing or copying across. It is not KRA's own import file.",
-        "Housing Levy is not charged on a bonus, leave allowance or other one-off pay, because KRA's notice of 15 August 2023 leaves out pay that isn't regular. That notice doesn't mention overtime, so overtime is charged. NSSF and SHIF are charged on both. If you pay large bonuses, ask your accountant.",
+        "Housing Levy is not charged on a bonus, leave allowance or other one-off pay, because KRA's notice of 15 August 2023 leaves out pay that isn't regular. That notice doesn't mention overtime, so overtime is charged. SHIF is charged on all of them.",
+        "NSSF is not charged on leave allowance, because Legal Notice 80 of 2014 leaves it out. For overtime and bonuses that notice can be read both ways, so this file takes the higher reading and charges it. Ask your accountant which one to use. To leave them out, set their share to 0% on the Rates sheet, in the month it starts.",
         "The SHIF minimum of KES 300 is widely reported. Confirm it with SHA if you pay anyone less than about KES 11,000.",
         "Pay is private. Put a password on this file: File > Info > Protect Workbook > Encrypt with Password.",
       ],
@@ -458,7 +518,7 @@ export const payrollRegister: Template = {
       say(ws, "B3", `IF(Rates!$${rateCol(m)}$${CHECKED}="Yes","","Check the Rates sheet for ${MONTHS[m]} before you pay, then set it to Yes.")`, { bold: true, color: COLOR.alert });
       const r = t.last + 1;
       text(ws, `B${r}`, "Total", { bold: true });
-      t.cols.forEach((c, i) => { if (!c.hidden && c.format !== "@" && c.kind !== "pick" && c.key !== "days") calc(ws, `${column(2 + i)}${r}`, `SUM(${column(2 + i)}${t.first}:${column(2 + i)}${t.last})`, FORMAT.moneyOrBlank, { bold: true, soft: true }); });
+      t.cols.forEach((c, i) => { if (!c.hidden && c.format !== "@" && c.kind !== "pick" && c.kind !== "code" && c.key !== "days") calc(ws, `${column(2 + i)}${r}`, `SUM(${column(2 + i)}${t.first}:${column(2 + i)}${t.last})`, FORMAT.moneyOrBlank, { bold: true, soft: true }); });
       await protect(ws);
     }
 
@@ -480,7 +540,7 @@ export const payrollRegister: Template = {
     });
     text(end, `B${PAY_TOTAL}`, "Total", { bold: true });
     calc(end, `C${PAY_TOTAL}`, `SUM(C${PAY_FIRST}:C${PAY_TOTAL - 1})`, FORMAT.money, { bold: true, soft: true });
-    calc(end, `B${PAY_TOTAL + 1}`, `IF(ABS(C${PAY_TOTAL}-${total("gross")}-${total("levy")}-${total("nssfOwn")}-C${PAY_FIRST + 2}+${total("advance")})<0.01,"","The total doesn't match the pay. Check that everyone on Staff has a Paid by.")`, "@", { bold: true, color: COLOR.alert }).border = {};
+    calc(end, `B${PAY_TOTAL + 1}`, `IF(ABS(C${PAY_TOTAL}-${total("gross")}-${total("levy")}-${total("nssfOwn")}-C${PAY_FIRST + 2}+${total("advance")})<0.01,"","The total doesn't match the pay. Check that everyone on the "&LEFT($C$4,3)&" sheet has a Paid by.")`, "@", { bold: true, color: COLOR.alert }).border = {};
     text(end, `B${PAY_TOTAL + 3}`, "Dates are the 9th of the next month. Pay earlier if the 9th is not a working day.", { color: COLOR.muted });
     await protect(end);
 
@@ -506,9 +566,9 @@ export const payrollRegister: Template = {
         // Keeps the label off the amount beside it.
         if (col === "D") cell.alignment = { vertical: "middle", horizontal: "left", indent: 2 };
       };
-      const pair = (row: number, left: [string, string] | null, right: [string, string] | null, bold = false) => {
-        if (left) { put(row, "B", `"${left[0]}"`, { bold }); put(row, "C", left[1], { format: FORMAT.money, bold }); }
-        if (right) { put(row, "D", `"${right[0]}"`, { bold }); put(row, "E", right[1], { format: FORMAT.money, bold }); }
+      const pair = (row: number, left: [string, string], right: [string, string], bold = false) => {
+        put(row, "B", `"${left[0]}"`, { bold }); put(row, "C", left[1], { format: FORMAT.money, bold });
+        put(row, "D", `"${right[0]}"`, { bold }); put(row, "E", right[1], { format: FORMAT.money, bold });
       };
       put(0, "B", `${setup.ref("name")}&""`, { bold: true, color: COLOR.brand });
       put(0, "D", `"Payslip, "&'${END}'!$C$4&" "&${setup.ref("year")}`, { bold: true, color: COLOR.brand });
@@ -519,9 +579,9 @@ export const payrollRegister: Template = {
       pair(3, ["Basic pay", val("basic")], ["PAYE", val("paye")]);
       pair(4, ["Allowances", val("allow")], ["NSSF", val("nssfOwn")]);
       pair(5, ["Overtime", val("extra")], ["SHIF (Social Health Insurance)", val("shif")]);
-      pair(6, ["Bonus, leave allowance", val("oneOff")], ["Affordable Housing Levy", val("levy")]);
-      pair(7, ["Less unpaid days", `-${val("cut")}`], ["Pension and medical fund", `${val("pension")}+${val("medical")}`]);
-      pair(8, null, ["Loan, SACCO, HELB and advance", `${val("loans")}+${val("advance")}`]);
+      pair(6, ["Bonus", val("oneOff")], ["Affordable Housing Levy", val("levy")]);
+      pair(7, ["Leave allowance", val("leave")], ["Pension and medical fund", `${val("pension")}+${val("medical")}`]);
+      pair(8, ["Less unpaid days", `-${val("cut")}`], ["Loan, SACCO, HELB and advance", `${val("loans")}+${val("advance")}`]);
       pair(9, ["Gross pay", val("gross")], ["Total deductions", `${val("gross")}-${val("net")}`], true);
       put(10, "B", '"Net pay"', { bold: true, color: COLOR.brand });
       put(10, "C", val("net"), { bold: true, format: FORMAT.money, color: COLOR.brand });
@@ -538,13 +598,13 @@ export const payrollRegister: Template = {
     banner(p9, P9, "Pick a person. The letters match KRA's P9 form.", 2 + p9Cols.length);
     text(p9, "B4", "Name", { bold: true });
     p9.mergeCells("C4:E4");
-    input(p9, "C4", demo ? "Achieng Example" : null);
-    choose(p9, "C4", staff.all("name"));
+    input(p9, "C4", demo ? "Achieng Example (001)" : null);
+    choose(p9, "C4", staff.all("label"));
     text(p9, "B5", "Line", { color: COLOR.muted });
-    calc(p9, "C5", `IF(C4="",1,IFERROR(MATCH(C4,${staff.all("name")},0),1))`, "0", { color: COLOR.muted });
+    calc(p9, "C5", `IF(C4="",0,IFERROR(MATCH(C4,${staff.all("label")},0),0))`, "0", { color: COLOR.muted });
     p9.getRow(5).hidden = true;
     const who = (k: string) => `INDEX(${staff.all(k)},$C$5)&""`;
-    calc(p9, "B6", `"KRA PIN "&${who("pin")}&".  Employer: "&${setup.ref("name")}&", PIN "&${setup.ref("pin")}&".  Year "&${setup.ref("year")}&"."`, "@").border = {};
+    calc(p9, "B6", `IF($C$5=0,"Pick a person from the list.","KRA PIN "&${who("pin")}&".  Employer: "&${setup.ref("name")}&", PIN "&${setup.ref("pin")}&".  Year "&${setup.ref("year")}&".")`, "@").border = {};
     headers(p9, P9_FIRST - 1, 2, ["Month", ...p9Cols.map((c) => c[0])]);
     MONTHS.forEach((name, m) => {
       const r = P9_FIRST + m;

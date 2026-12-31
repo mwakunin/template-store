@@ -4,9 +4,10 @@ import {
   addSheet, banner, calc, choose, COLOR, column, day, FORMAT, headers, input, licenceSheet, newWorkbook, onlyAmounts,
   onlyDates, protect, startSheet, text, warnWhenFilled, type Template,
 } from "./kit";
+import { tableRows } from "./blocks";
 
 const FIRST = 5;
-const ROWS = 1_000;
+const ROWS = tableRows(1_000);
 const LAST = FIRST + ROWS - 1;
 const TRANSFER = "Moved between accounts";
 

@@ -85,3 +85,4 @@ pnpm --silent orders csv > sales.csv        # paid sales, for issuing eTIMS invo
 - [ ] Open each template in Google Sheets and on a phone. Only Excel is tested here.
 - [ ] Try the M-Pesa analyser with real phone, till and paybill statements. Safaricom publishes no fixed layout, so its rules have only met made-up lines.
 - [ ] Confirm SHIF's KES 300 minimum with SHA, and update the NSSF limits when the February 2027 ones are published.
+- [ ] Ask an accountant whether NSSF is due on overtime and bonuses, and whether Housing Levy is due on overtime. The payroll file charges all three. `templates/rates.ts` has the sources.

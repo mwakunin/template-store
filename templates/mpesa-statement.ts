@@ -136,7 +136,8 @@ const net = (cat: string, m: string, plus: "in" | "out") => {
 };
 const group = (key: string, plus: "in" | "out"): ReportLine[] => setup.groupRows(key).map((row, i) => {
   const c = `Setup!$F$${row}`;
-  return { key: `${key}${i}`, label: "", labelRef: c, f: (m) => `IF(${c}="",0,${net(c, m, plus)})` };
+  // Lines under "Not sorted" have a line of their own below, even if Setup has a category of that name.
+  return { key: `${key}${i}`, label: "", labelRef: c, f: (m) => `IF(OR(${c}="",${c}="${UNSORTED}",${setup.categoryRepeats(row)}),0,${net(c, m, plus)})` };
 });
 const summary: Report = new Report("Summary", [
   { heading: "Money in" },
@@ -233,6 +234,16 @@ const checks: ExcelCheck[] = [
       { ...sorted.cell("cat", 1), value: "Customers paid" }, { ...sorted.cell("in", 1), value: 700 }, { ...sorted.cell("cat", 2), value: UNSORTED },
       { ...summary.cell("unsorted", 0), value: 200 },
       { sheet: "Summary", cell: "B3", value: "The balances don't agree with the lines. A line may be missing, or pasted twice." },
+    ],
+  },
+  {
+    name: "a category typed twice on Setup, or named like the unsorted line, is counted once",
+    set: [
+      { sheet: "Setup", cell: `F${setup.groupRows("in")[6]}`, value: "Customers paid" }, { sheet: "Setup", cell: `F${setup.groupRows("in")[7]}`, value: UNSORTED },
+    ],
+    expect: [
+      { ...summary.cell("in0", 0), value: 700 }, { ...summary.cell("in6", 0), value: 0 }, { ...summary.cell("in7", 0), value: 0 },
+      { ...summary.cell("unsorted", 0), value: 200 }, { ...summary.cell("change", 0), value: 900 },
     ],
   },
 ];

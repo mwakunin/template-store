@@ -44,13 +44,13 @@ export type Line = Record<string, CellValue | null | undefined>;
  * Empty lines cost Excel almost nothing, but they make the test engine slow. So
  * tests and previews use short tables; finish.ps1 checks the full-length files.
  */
-const MOST_ROWS = Number(process.env.TEMPLATE_ROWS ?? Infinity);
+export const tableRows = (rows: number): number => Math.min(rows, Number(process.env.TEMPLATE_ROWS ?? Infinity));
 
 export class Table {
   readonly rows: number;
   readonly last: number;
   constructor(readonly sheet: string, rows: number, readonly cols: Col[], readonly first = 5) {
-    this.rows = Math.min(rows, MOST_ROWS);
+    this.rows = tableRows(rows);
     this.last = first + this.rows - 1;
   }
   letter(key: string): string {
@@ -530,9 +530,10 @@ export function expiringTable(source: () => Table, today: string, expiredAdvice:
   return t;
 }
 
-export async function drawExpiring(wb: Workbook, t: Table, source: Table, alertDays: string): Promise<void> {
+export async function drawExpiring(wb: Workbook, t: Table, source: Table, today: string, alertDays: string): Promise<void> {
   const ws = t.draw(wb, { title: "Expiring stock", hint: "Worked out as if the earliest expiry is always used first. Nothing to type here." });
-  const worth = (sign: string) => `TEXT(SUMIFS(${t.all("value")},${t.all("days")},"${sign}0"),"#,##0")`;
+  // Added up from the batches themselves: the list may be too short to show them all.
+  const worth = (sign: string) => `TEXT(SUMPRODUCT((${source.all("soon")}=1)*(${source.all("expiry")}${sign}${today})*${source.all("remain")}*${source.all("each")}),"#,##0")`;
   say(ws, "B3", `"Expired: KES "&${worth("<=")}&".  Expiring in the next "&${alertDays}&" days: KES "&${worth(">")}&"."&IF(SUM(${source.all("soon")})>${t.rows},"  There are more than the ${t.rows} shown.","")`, { bold: true, color: COLOR.alert });
   await protect(ws);
 }

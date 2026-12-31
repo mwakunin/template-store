@@ -5,8 +5,8 @@
 // recipes. The recipes give the figure to compare it with, and the gap is
 // waste, big portions or theft.
 import {
-  asOf, categoryLines, changeNote, changesTable, costGroups, dateRules, EXPENSES_HINT, expensesTable, fixCol, inMonth, NOT_PAID,
-  notIn, quoted, Report, say, Setup, startField, Table, todayField, type Col, type Line,
+  arrivalCols, asOf, categoryLines, changeNote, changesTable, costGroups, dateRules, EXPENSES_HINT, expensesTable, fixCol, inMonth, NOT_PAID,
+  notIn, quoted, Report, say, Setup, startField, Table, todayField, workingCol, type Col, type Line,
 } from "./blocks";
 import {
   calc, COLOR, day, FORMAT, input, licenceSheet, newWorkbook, onlyDates, protect, startSheet, text, type ExcelCheck, type Template,
@@ -134,13 +134,23 @@ const bought: Table = new Table("Stock bought", 1_500, [
     [`${bought.at("cost", r)}=""`, "Add the cost"],
     [`${bought.at("paid", r)}=""`, "Pick how it was paid"],
   ]),
+  workingCol("units", (r) => `N(${bought.at("qty", r)})`),
+  workingCol("each", (r) => `IF(${bought.at("units", r)}=0,0,N(${bought.at("cost", r)})/${bought.at("units", r)})`),
+  ...arrivalCols(() => bought),
 ]);
 
-// Counted at the end of each month, and valued at the average price paid up to
-// then. Stock never bought in this file is valued at what it cost before, and
-// not at today's market price: that would change months already finished.
+// Counted at the end of each month. The oldest stock is used first, so what is
+// left came from the newest purchases up to then. Anything beyond those was there
+// from the start and keeps its first cost, never today's market price: that
+// would change months already finished.
 const monthEnd = (m: number) => `EDATE(${setup.ref("start")},${m + 1})`;
-const upToEnd = (r: number, m: number, key: string) => `SUMIFS(${bought.all(key)},${bought.all("item")},${counts.at("name", r)},${bought.all("date")},"<"&${monthEnd(m)})`;
+const leftOver = (r: number, m: number) => {
+  const [item, when, before, units, each] = ["item", "when", "before", "units", "each"].map((k) => bought.all(k));
+  const [count, came] = [counts.at(`c${m}`, r), counts.at(`t${m}`, r)];
+  // The units used so far. A purchase is left if it reaches past them.
+  const used = `(${came}-${count})`;
+  return `SUMPRODUCT((${item}=${counts.at("name", r)})*(${when}<${monthEnd(m)})*(${before}+${units}>${used})*${each}*((${before}>=${used})*${units}+(${before}<${used})*(${before}+${units}-${used})))+MAX(0,${count}-${came})*${counts.at("first", r)}`;
+};
 const counts: Table = new Table("Stock count", ingredients.rows, [
   { key: "name", label: "Ingredient", width: 26, kind: "calc", format: "@", f: (r) => `Ingredients!${ingredients.at("name", r)}&""` },
   { key: "unit", label: "Count in", width: 11, kind: "calc", format: "@", f: (r) => `Ingredients!${ingredients.at("buy", r)}&""` },
@@ -148,12 +158,14 @@ const counts: Table = new Table("Stock count", ingredients.rows, [
   ...Array.from({ length: 12 }, (_, m): Col => ({ key: `c${m}`, label: "", width: 10, kind: "count" })),
   ...Array.from({ length: 12 }, (_, m): Col => ({
     key: `w${m}`, label: "", width: 11, kind: "calc",
-    f: (r) => `IF(OR(${counts.at("name", r)}="",${counts.at(`c${m}`, r)}=""),0,ROUND(${counts.at(`c${m}`, r)}*IF(${upToEnd(r, m, "qty")}=0,${counts.at("first", r)}+0,${upToEnd(r, m, "cost")}/${upToEnd(r, m, "qty")}),2))`,
+    f: (r) => `IF(OR(${counts.at("name", r)}="",${counts.at(`c${m}`, r)}=""),0,ROUND(${leftOver(r, m)},2))`,
   })),
   fixCol(() => counts, (r) => [
     [`${counts.at("name", r)}=""`, "No ingredient on this line"],
-    [`SUMPRODUCT((${counts.at("c0", r)}:${counts.at("c11", r)}>0)*(${counts.at("w0", r)}:${counts.at("w11", r)}=0))>0`, "Add the cost of one when you began"],
+    [`AND(${counts.at("first", r)}="",SUMPRODUCT(--(${counts.at("c0", r)}:${counts.at("c11", r)}>${counts.at("t0", r)}:${counts.at("t11", r)}))>0)`, "Add the cost of one when you began"],
   ], 34),
+  // Bought up to the end of each month.
+  ...Array.from({ length: 12 }, (_, m) => workingCol(`t${m}`, (r) => `IF(${counts.at("name", r)}="",0,SUMIFS(${bought.all("units")},${bought.all("item")},${counts.at("name", r)},${bought.all("when")},"<"&${monthEnd(m)}))`)),
 ]);
 
 const expenses = expensesTable(setup);
@@ -192,7 +204,7 @@ const rota: Table = new Table(ROTA, 25, [
   { key: "job", label: "Job", width: 16, kind: "text" },
   ...DAYS.map((label, i): Col => ({ key: `d${i}`, label, width: 11, kind: "pick", list: setup.list("shifts"), help: `Pick a shift from Setup, or leave it empty for a day off.` })),
   { key: "days", label: "Days", width: 8, kind: "calc", format: FORMAT.count, f: (r) => `COUNTA(${week(r)})` },
-  { key: "hours", label: "Hours", width: 9, kind: "calc", format: FORMAT.count, bold: true, f: (r) => Array.from({ length: SHIFTS }, (_, i) => `IF(${setup.listItem("shifts", i)}="",0,COUNTIF(${week(r)},${setup.listItem("shifts", i)}&"")*${setup.listItemExtra("shifts", i)})`).join("+") },
+  { key: "hours", label: "Hours", width: 9, kind: "calc", format: FORMAT.count, bold: true, f: (r) => Array.from({ length: SHIFTS }, (_, i) => `IF(OR(${setup.listItem("shifts", i)}="",${setup.listRepeats("shifts", i)}),0,COUNTIF(${week(r)},${setup.listItem("shifts", i)}&"")*${setup.listItemExtra("shifts", i)})`).join("+") },
   { key: "rate", label: "Pay for a day", width: 12, kind: "money" },
   { key: "pay", label: "Pay for the week", width: 14, kind: "calc", bold: true, f: (r) => `${rota.at("days", r)}*${rota.at("rate", r)}` },
 ], 7);
@@ -314,6 +326,30 @@ const checks: ExcelCheck[] = [
     expect: [{ ...counts.cell("w0", 2), value: 1_000 }, { ...counts.cell("fix", 2), value: "" }, { ...pl.cell("used", 0), value: 5_600 }],
   },
   {
+    name: "stock is valued at what the newest purchases cost, and the rest at the first cost",
+    set: [
+      ...ingredients.type(3, { name: "Oil", buy: "litre", price: 200, use: "ml", per: 1_000 }),
+      ...bought.type(2, { date: "2027-02-06", item: "Oil", qty: 10, cost: 2_000, paid: "Cash" }),
+      ...bought.type(3, { date: "2027-01-06", item: "Oil", qty: 10, cost: 1_000, paid: "Cash" }),
+      { ...counts.cell("c0", 3), value: 0 }, { ...counts.cell("c1", 3), value: 10 }, { ...counts.cell("c2", 3), value: 14 }, { ...counts.cell("c3", 3), value: 23 },
+    ],
+    // January's oil was used up, so what is left in February cost 200 a litre. April's count finds 3 more than were ever bought.
+    expect: [
+      { ...counts.cell("w0", 3), value: 0 }, { ...counts.cell("w1", 3), value: 2_000 }, { ...counts.cell("w2", 3), value: 2_400 }, { ...counts.cell("w3", 3), value: 3_000 },
+      { ...counts.cell("fix", 3), value: "Add the cost of one when you began" },
+    ],
+  },
+  {
+    name: "and the first cost fills in what was there before",
+    set: [{ ...counts.cell("first", 3), value: 90 }],
+    expect: [{ ...counts.cell("w1", 3), value: 2_000 }, { ...counts.cell("w3", 3), value: 3_270 }, { ...counts.cell("fix", 3), value: "" }],
+  },
+  {
+    name: "a shift typed twice on Setup is counted once",
+    set: [{ ...setup.listCell("shifts", SHIFTS - 1), value: "Morning" }, { sheet: "Setup", cell: setup.listItemExtra("shifts", SHIFTS - 1).replace(/^Setup!|\$/g, ""), value: 8 }],
+    expect: [{ ...rota.cell("hours", 1), value: 24 }],
+  },
+  {
     name: "a new menu price starts on its day",
     set: [
       { ...setup.cell("today"), value: "2027-03-31" },
@@ -330,9 +366,14 @@ const eachCost = (name: string) => { const i = demo.ingredients.find((x) => x.na
 const dishCost = (d: Line) => Math.round((add(demo.recipes.filter((x) => x.dish === d.dish), (x) => num(x.qty) * eachCost(x.item as string)) / num(d.makes) + num(d.pack)) * 100) / 100;
 const stockAt = (m: number) => add(demo.counts, (c) => {
   const i = demo.ingredients[demo.counts.indexOf(c)];
-  const buys = demo.bought.filter((b) => b.item === i.name && mOf(b) <= m);
-  const price = buys.length ? add(buys, (b) => num(b.cost)) / add(buys, (b) => num(b.qty)) : num(c.first);
-  return Math.round(num(c[`c${m}`]) * price * 100) / 100;
+  // Walk back from the newest purchase until everything counted has a cost.
+  let [need, worth] = [num(c[`c${m}`]), 0];
+  for (const b of demo.bought.filter((x) => x.item === i.name && mOf(x) <= m).reverse()) {
+    const take = Math.min(need, num(b.qty));
+    need -= take;
+    worth += (take * num(b.cost)) / num(b.qty);
+  }
+  return Math.round((worth + need * num(c.first)) * 100) / 100;
 });
 const demoChecks: ExcelCheck[] = [{
   name: "demo recipe costs and profit agree with a separate sum",
@@ -388,6 +429,7 @@ export const cafePack: Template = {
       ],
       notes: [
         "Profit uses what you bought and counted, so count your stock every month. A month with no count is treated as if the stock didn't change.",
+        "What you count is valued at what you paid for the newest stock, as if the oldest is always used first.",
         "For delivery apps, type what the customer paid on Takings, and the app's commission on Expenses.",
         "The rota is for one week. Its pay is a plan: record the wages you pay on Expenses.",
         "Recipe costs use today's prices, even for dishes sold months ago.",

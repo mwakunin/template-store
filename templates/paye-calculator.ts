@@ -145,7 +145,7 @@ export const payeCalculator: Template = {
       input(ws, ref, value || null, FORMAT.money);
     };
     row(IN.basic, "Basic pay", "Before any deductions", example.basic);
-    row(IN.allowances, "Cash allowances and overtime", "House, transport and so on. Leave bonuses out", example.allowances);
+    row(IN.allowances, "Cash allowances and overtime", "House, transport. No bonus or leave allowance", example.allowances);
     row(IN.pension, "Other pension taken from pay", "On top of NSSF, registered scheme", example.pension);
     row(IN.medicalFund, "Post-retirement medical fund", "Taken from pay", example.medicalFund);
     row(IN.insurance, "Insurance the employee pays", "Premiums for life, health or education", example.insurance);
