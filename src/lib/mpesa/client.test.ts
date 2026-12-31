@@ -35,6 +35,15 @@ test("a refusal, or a failed sign-in, is certain: no prompt was sent", async () 
   await expect(prompt()).rejects.toBeInstanceOf(PromptRefused);
 });
 
+test("an answer about a payment counts only with a whole number in it", async () => {
+  const about = async (ResultCode: unknown) => {
+    fetched.mockResolvedValueOnce(token()).mockResolvedValueOnce(Response.json({ ResultCode, ResultDesc: "" }));
+    return (await (await daraja()).mpesa().query("ws_1")).state;
+  };
+  for (const code of [null, "", undefined, "SFC_IC0003", "4999"]) expect(await about(code)).toBe("unknown");
+  expect([await about("0"), await about(0), await about("1032"), await about("1037")]).toEqual(["paid", "paid", "cancelled", "failed"]);
+});
+
 test("a timeout, or an answer we can't read, is not a refusal", async () => {
   const unclear = [() => Promise.reject(new Error("timeout")), () => Promise.resolve(new Response("<html>Bad gateway</html>", { status: 502 })), () => Promise.resolve(Response.json({ fault: {} }))];
   for (const last of unclear) {

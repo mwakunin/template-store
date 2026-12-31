@@ -20,8 +20,10 @@ export interface Mpesa {
   query(checkoutRequestId: string): Promise<Outcome>;
 }
 
-export function outcomeFor(code: number, text: string, receipt?: string): Outcome {
-  if (!Number.isInteger(code)) return { state: "unknown" };
+/** `given` comes from outside. Only a whole number counts: Number(null) and Number("") are 0, which means paid. */
+export function outcomeFor(given: unknown, text: string, receipt?: string): Outcome {
+  const code = typeof given === "string" && /^\d+$/.test(given) ? Number(given) : given;
+  if (typeof code !== "number" || !Number.isInteger(code)) return { state: "unknown" };
   if (code === 0) return { state: "paid", code, text, receipt };
   // 4999: "still under processing".
   if (code === 4999) return { state: "unknown" };
@@ -101,7 +103,7 @@ const daraja: Mpesa = {
   async query(checkoutRequestId) {
     const data = await post("/mpesa/stkpushquery/v1/query", { ...signed(), CheckoutRequestID: checkoutRequestId }, await accessToken());
     // While the prompt is open Daraja answers with an error and no ResultCode.
-    return data.ResultCode === undefined ? { state: "unknown" } : outcomeFor(Number(data.ResultCode), data.ResultDesc ?? "");
+    return outcomeFor(data.ResultCode, data.ResultDesc ?? "");
   },
 };
 

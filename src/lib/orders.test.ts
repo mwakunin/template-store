@@ -14,7 +14,7 @@ import { closeDb, db } from "./db";
 import { orders, ownerAlerts, payments } from "./db/schema";
 import { versionFor } from "./files";
 import * as client from "./mpesa/client";
-import { claimPayment, confirmByHand, createOrder, findOrder, orderState, resendLinks, sendPrompt, sweep, takeDownload } from "./orders";
+import { claimPayment, confirmByHand, createOrder, findOrder, orderState, readOrderNumber, resendLinks, sendPrompt, sweep, takeDownload } from "./orders";
 
 const mail = vi.hoisted(() => ({ sendDownloadLinks: vi.fn(async () => true), tellOwner: vi.fn(async () => true) }));
 vi.mock("./email", () => mail);
@@ -52,7 +52,7 @@ const ago = (ms: number) => new Date(Date.now() - ms);
 const ageBy = (ms: number) => ({ createdAt: ago(ms) });
 const params = <T extends object>(p: T) => ({ params: Promise.resolve(p) });
 
-async function safaricom(id: string, code: number, extra: { amount?: number; receipt?: string; secret?: string; payment?: string } = {}) {
+async function safaricom(id: string, code: unknown, extra: { amount?: number; receipt?: string; secret?: string; payment?: string } = {}) {
   const payment = extra.payment ?? (await db().select().from(payments).where(eq(payments.checkoutRequestId, id)))[0].id;
   const Item = [{ Name: "Amount", Value: extra.amount ?? 999 }, { Name: "MpesaReceiptNumber", Value: extra.receipt ?? "TLU4AB12CD" }, { Name: "Balance" }];
   return callback(new Request("http://x", {
@@ -118,6 +118,15 @@ test("forged callbacks release nothing", async () => {
   await safaricom(id, 0, { payment: crypto.randomUUID() });
   expect(await findOrder(o.token)).toMatchObject({ status: "pending" });
   expect(mail.tellOwner).not.toHaveBeenCalled();
+});
+
+test("only a clear 0 from Safaricom means paid", async () => {
+  const { o, id } = await prompted();
+  for (const code of [null, "", " ", false, [], {}, undefined, "0x0", 0.5]) expect((await safaricom(id, code)).status).toBe(200);
+  expect(await findOrder(o.token)).toMatchObject({ status: "pending" });
+  expect(await paymentOf(o.id)).toMatchObject({ status: "pending" });
+  await safaricom(id, "0");
+  expect(await findOrder(o.token)).toMatchObject({ status: "paid" });
 });
 
 test("a wrong amount stays unreleased when we ask again, until the right one comes", async () => {
@@ -216,6 +225,23 @@ test("a buyer who pays two prompts gets the file and the owner hears of it", asy
   expect(mail.tellOwner).toHaveBeenCalledWith("A buyer paid twice", expect.stringContaining("TLU4ZZ99ZZ"));
 });
 
+test("the sale keeps the code of the payment that opened it, whichever callback comes first", async () => {
+  const { o, id: first } = await prompted();
+  await db().update(payments).set(ageBy(3 * 60_000));
+  await sendPrompt(o, PHONE);
+  query.mockResolvedValue({ state: "paid", code: 0, text: "" });
+  await sweep(); // the first one opens the order, and no code is known yet
+  await db().update(payments).set(ageBy(3 * 60_000));
+  await sweep();
+  expect(mail.tellOwner).toHaveBeenCalledExactlyOnceWith("A buyer paid twice", expect.anything());
+  const second = (await db().select().from(payments)).find((p) => p.checkoutRequestId !== first)!;
+  await safaricom(second.checkoutRequestId!, 0, { receipt: "TLU4ZZ99ZZ" });
+  expect(await findOrder(o.token)).toMatchObject({ mpesaReceipt: null });
+  await safaricom(first, 0);
+  expect(await findOrder(o.token)).toMatchObject({ mpesaReceipt: "TLU4AB12CD" });
+  expect(mail.tellOwner).toHaveBeenCalledOnce();
+});
+
 test("a second payment is found by asking, even when its order is already paid", async () => {
   const { o, id } = await prompted();
   await safaricom(id, 1037);
@@ -280,14 +306,30 @@ test("two orders at the same moment can't both send a phone its third prompt", a
   expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { status: 429 } });
 });
 
-test("a prompt with no clear answer can still be paid, and is given up on once it has closed", async () => {
+test("a payment that lands while the page is asking never looks like a failure", async () => {
+  for (let round = 0; round < 8; round++) {
+    const { o, id } = await prompted();
+    await db().update(payments).set({ phone: `25470000000${round}` });
+    let done = false;
+    const news = safaricom(id, 0, { receipt: `TLU4AB12C${round}` }).then(() => { done = true; });
+    const seen = new Set<string>();
+    while (!done) (await Promise.all([1, 2, 3].map(() => orderState(o.token)))).forEach((s) => seen.add(s!.state));
+    await news;
+    expect([...seen].filter((s) => s !== "waiting" && s !== "paid")).toEqual([]);
+  }
+});
+
+test("a prompt with no clear answer is not called a failure, and can still be paid after it has closed", async () => {
   const o = await order();
   prompt.mockRejectedValueOnce(new Error("timeout"));
   await sendPrompt(o, PHONE);
   expect(await orderState(o.token, -1)).toMatchObject({ state: "waiting" });
   await expect(sendPrompt(o, PHONE)).rejects.toThrow("already sent");
   await db().update(payments).set(ageBy(80_000));
-  expect(await orderState(o.token)).toMatchObject({ state: "failed" });
+  expect(await orderState(o.token)).toMatchObject({ state: "unclear" });
+  await db().update(payments).set(ageBy(3 * 60_000));
+  expect(await sweep()).toEqual({ checked: 0, stillPending: 0 }); // there is nothing to ask about
+  expect(await paymentOf(o.id)).toMatchObject({ status: "pending" });
   const { id: payment } = await paymentOf(o.id);
   await safaricom("ws_late", 0, { payment });
   expect(await findOrder(o.token)).toMatchObject({ status: "paid", mpesaReceipt: "TLU4AB12CD" });
@@ -401,6 +443,44 @@ test("a typed code opens nothing until the owner confirms it, and works once", a
   await expect(confirmByHand(b.number, "TLU4AB12CD")).rejects.toThrow("already used");
 });
 
+test("a code that came in for another order can't be used, even one waiting for its refund", async () => {
+  const { o, id } = await prompted();
+  await db().update(payments).set(ageBy(2 * 60_000));
+  await sendPrompt(o, PHONE);
+  const extra = (await db().select().from(payments)).find((p) => p.checkoutRequestId !== id)!;
+  await safaricom(id, 0);
+  await safaricom(extra.checkoutRequestId!, 0, { receipt: "TLU4ZZ99ZZ" });
+  const b = await order();
+  await expect(confirmByHand(b.number, "TLU4ZZ99ZZ")).rejects.toThrow("already used for TS-");
+  expect(await findOrder(b.token)).toMatchObject({ status: "pending" });
+});
+
+test("a code the owner typed for the wrong order still opens the right one, and the owner hears of it once", async () => {
+  for (const asked of [false, true]) {
+    const receipt = asked ? "TLU4AB12CE" : "TLU4AB12CD";
+    const { o, id } = await prompted();
+    const wrong = await order();
+    if (asked) { query.mockResolvedValue({ state: "paid", code: 0, text: "" }); await orderState(o.token, -1); }
+    await confirmByHand(wrong.number, receipt);
+    mail.tellOwner.mockClear();
+    for (let i = 0; i < 2; i++) expect((await safaricom(id, 0, { receipt })).status).toBe(200);
+    expect(await findOrder(o.token)).toMatchObject({ status: "paid", mpesaReceipt: null });
+    expect(mail.tellOwner).toHaveBeenCalledExactlyOnceWith("A code was used for the wrong order", expect.stringContaining(receipt));
+  }
+});
+
+test("one code confirmed for two orders at the same moment opens one", async () => {
+  const both = [await order(), await order()];
+  const results = await Promise.allSettled(both.map((o) => confirmByHand(o.number, "TLU4AB12CD")));
+  expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+  expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { status: 409 } });
+});
+
+test("an order number with a mistake in it is refused", () => {
+  expect(["TS-00012", "ts-12", " 12 "].map(readOrderNumber)).toEqual([12, 12, 12]);
+  for (const typed of ["TS-0001O", "TS-", "TS-1-2", "12a", "", "1.2", "-12"]) expect(() => readOrderNumber(typed)).toThrow("not an order number");
+});
+
 test("confirming by hand says when the email to the buyer failed", async () => {
   const [a, b] = [await order(), await order()];
   mail.sendDownloadLinks.mockResolvedValueOnce(false);
@@ -424,6 +504,21 @@ test("the order route ignores a price sent by the browser and checks what was ty
   const res = await send({ slug: "monthly-books", email: "a@b.co", phone: "0712 345 678", priceCents: 0, amountCents: 100 });
   expect(res.status).toBe(201);
   expect(await findOrder((await res.json()).token)).toMatchObject({ amountCents: 99_900, status: "pending", phone: PHONE });
+});
+
+test("a fault before the prompt goes out still brings the buyer to their order", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const transaction = db().transaction.bind(db());
+  const broken = vi.spyOn(db(), "transaction").mockImplementationOnce(transaction).mockRejectedValueOnce(new Error("database is down"));
+  const res = await startOrder(new Request("http://x", { method: "POST", body: JSON.stringify({ slug: "monthly-books", email: "a@b.co", phone: "0712345678" }) }));
+  broken.mockRestore();
+  expect(res.status).toBe(201);
+  const { token, notice } = await res.json();
+  expect(notice).toContain("Try again");
+  expect(prompt).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalledOnce();
+  log.mockRestore();
+  expect(await orderState(token)).toMatchObject({ state: "unpaid" });
 });
 
 test("one visitor can't flood the store with orders", async () => {

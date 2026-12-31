@@ -77,6 +77,7 @@ pnpm --silent orders csv > sales.csv        # paid sales, for issuing eTIMS invo
 - [ ] Get a till, a Daraja app and Safaricom's go-live approval. Set `MPESA_ENV=production` and the M-Pesa keys.
 - [ ] Set up Resend with your own domain. The store won't start in production without it.
 - [ ] Set `OWNER_EMAIL` to an inbox you read every day. Till payments to check and buyers who paid twice are sent there. The store won't start in production without it.
+- [ ] Buy a template yourself with real M-Pesa money. Check that the file opens and the email arrives.
 - [ ] Have a scheduler call `POST /api/cron/sweep` every 5 minutes, with `Authorization: Bearer <CRON_SECRET>`. It finds payments whose confirmation got lost, and sends you any email that failed.
 - [ ] Host it where work can go on after a page has answered, because "Get my downloads" sends its email then. Vercel does this. On Cloud Run, choose instance-based billing.
 - [ ] Issue an eTIMS invoice for every sale. The store does not do this yet: use the CSV above.

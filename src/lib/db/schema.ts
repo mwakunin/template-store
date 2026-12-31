@@ -52,6 +52,8 @@ export const payments = pgTable("payments", {
   resultCode: integer("result_code"),
   resultText: text("result_text"),
   mpesaReceipt: text("mpesa_receipt"),
+  /** True for the one that paid for the order. Its receipt is the sale's; any other is for a refund. */
+  openedOrder: boolean("opened_order").notNull().default(false),
   /** What Safaricom said was paid, when that is not the price. Only the right amount or the owner opens the order after this. */
   reportedCents: integer("reported_cents"),
   /** When the sweep last asked about it. */

@@ -6,7 +6,7 @@ import "./env";
 import { and, desc, eq, gt } from "drizzle-orm";
 import { closeDb, db } from "../src/lib/db";
 import { orders } from "../src/lib/db/schema";
-import { confirmByHand, orderNumber, StoreError } from "../src/lib/orders";
+import { confirmByHand, orderNumber, readOrderNumber, StoreError } from "../src/lib/orders";
 
 const [command, ...args] = process.argv.slice(2);
 const day = (d: Date | null) => d?.toLocaleString("en-GB", { timeZone: "Africa/Nairobi", dateStyle: "short", timeStyle: "short" }) ?? "";
@@ -18,7 +18,7 @@ try {
     const rows = await db().select().from(orders).orderBy(desc(orders.number)).limit(30);
     console.table(rows.map((o) => ({ order: orderNumber(o), when: day(o.createdAt), template: o.slug, KES: o.amountCents / 100, status: o.status, code: o.mpesaReceipt ?? (o.claimedCode ? `${o.claimedCode} (check)` : ""), email: o.email })));
   } else if (command === "confirm" && args.length === 2) {
-    const order = await confirmByHand(Number(args[0].replace(/\D/g, "")), args[1]);
+    const order = await confirmByHand(readOrderNumber(args[0]), args[1]);
     console.log(`${orderNumber(order)} is paid. ${order.linksEmailedAt
       ? `The link was emailed to ${order.email}.`
       : `The email to ${order.email} failed. Ask the buyer to use the Get my downloads page.`}`);
