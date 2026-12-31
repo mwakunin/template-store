@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 // Read when first used, not at import, so `next build` works without secrets.
-// src/instrumentation.ts uses them as the server starts, so a missing one stops it there.
+// src/instrumentation.ts checks them as the server starts.
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
   /** Public address of the site, used in emailed links. */
@@ -37,4 +37,12 @@ export function env() {
   }
   cached = parsed.data;
   return cached;
+}
+
+/** Stops a server with a setting missing. Next.js would let it run, and answer every visitor with an error. */
+export function checkAtStart(): void {
+  try { env(); } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
 }
