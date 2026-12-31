@@ -1,0 +1,1 @@
+ALTER TABLE "payments" ADD COLUMN "opened_order" boolean DEFAULT false NOT NULL;

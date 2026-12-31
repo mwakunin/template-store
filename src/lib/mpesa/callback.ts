@@ -18,7 +18,7 @@ const body = z.object({
   Body: z.object({
     stkCallback: z.object({
       CheckoutRequestID: z.string(),
-      ResultCode: z.coerce.number(),
+      ResultCode: z.unknown(), // outcomeFor checks it
       ResultDesc: z.string().default(""),
       CallbackMetadata: z.object({
         Item: z.array(z.object({ Name: z.string(), Value: z.union([z.string(), z.number()]).optional() })),

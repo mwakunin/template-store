@@ -69,7 +69,8 @@ function Ready({ token, left, email, onDownload }: { token: string; left: number
     <div>
       <p className="text-xl font-bold">Your template is ready</p>
       {left > 0
-        ? <a href={`/api/download/${token}`} onClick={onDownload} className={`${button} mt-4`}>Download the Excel file</a>
+        // Counted after the click is over: the last one changes this link, and the browser would follow the new address.
+        ? <a href={`/api/download/${token}`} onClick={() => setTimeout(onDownload)} className={`${button} mt-4`}>Download the Excel file</a>
         : <a href="/downloads" className={`${button} mt-4`}>Get a new link</a>}
       <p className="mt-3 text-muted">
         {left > 0 ? `You can download it ${left} more ${left === 1 ? "time" : "times"} from this page.` : "This link has run out."} We also emailed the link to {email}.

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-// Settings are read when first used, not at import, so `next build` works
-// without secrets.
+// Read when first used, not at import, so `next build` works without secrets.
+// src/instrumentation.ts uses them as the server starts, so a missing one stops it there.
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
   /** Public address of the site, used in emailed links. */
