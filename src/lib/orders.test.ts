@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { GET as download, HEAD as peek } from "@/app/api/download/[token]/route";
-import { POST as callback } from "@/app/api/mpesa/callback/[secret]/[payment]/route";
+import { POST as callback } from "@/app/api/payments/callback/[secret]/[payment]/route";
 import { POST as startOrder } from "@/app/api/orders/route";
 import { POST as promptAgain } from "@/app/api/orders/[token]/prompt/route";
 import { GET as orderStatus } from "@/app/api/orders/[token]/route";
@@ -272,6 +272,24 @@ test("an email to the owner that failed is sent again by the sweep, once", async
   await db().update(ownerAlerts).set({ triedAt: ago(5 * 60_000) });
   await sweep();
   expect(mail.tellOwner).toHaveBeenCalledTimes(3);
+});
+
+test("an email to the owner doesn't wait for Safaricom, nor a payment for an email", async () => {
+  await prompted();
+  await db().update(payments).set(ageBy(3 * 60_000));
+  await db().insert(ownerAlerts).values({ subject: "Old news", text: "", triedAt: ago(5 * 60_000) });
+  const answer = Promise.withResolvers<client.Outcome>();
+  const sent = Promise.withResolvers<boolean>();
+  query.mockReturnValueOnce(answer.promise);
+  mail.tellOwner.mockReturnValueOnce(sent.promise);
+  const swept = sweep();
+  try {
+    await vi.waitFor(() => { expect(query).toHaveBeenCalledOnce(); expect(mail.tellOwner).toHaveBeenCalledOnce(); });
+  } finally {
+    answer.resolve({ state: "unknown" });
+    sent.resolve(true);
+    await swept;
+  }
 });
 
 test("money the owner confirmed first is not called a second payment when Safaricom's news comes", async () => {

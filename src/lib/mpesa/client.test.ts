@@ -17,11 +17,11 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-test("the callback address names the payment", async () => {
+test("the callback address names the payment, without a word Safaricom may refuse", async () => {
   fetched.mockResolvedValueOnce(token()).mockResolvedValueOnce(Response.json({ ResponseCode: "0", CheckoutRequestID: "ws_1" }));
   expect(await (await daraja()).prompt()).toEqual({ checkoutRequestId: "ws_1" });
   const sent = JSON.parse(String(fetched.mock.calls[1][1]!.body));
-  expect(sent).toMatchObject({ Amount: 999, CallBackURL: `http://localhost:3020/api/mpesa/callback/test-callback-secret/${request.paymentId}` });
+  expect(sent).toMatchObject({ Amount: 999, CallBackURL: `http://localhost:3020/api/payments/callback/test-callback-secret/${request.paymentId}` });
 });
 
 test("a refusal, or a failed sign-in, is certain: no prompt was sent", async () => {
