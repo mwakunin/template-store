@@ -1,12 +1,14 @@
+import { after } from "next/server";
 import { z } from "zod";
 import { answer, emailField } from "@/lib/http";
 import { resendLinks } from "@/lib/orders";
 
 const body = z.object({ email: emailField });
 
-/** Always the same answer, so nobody can use it to find out who bought what. */
+/** Always the same answer, and as fast for everyone, so nobody can use it to find out who bought what. */
 export const POST = (request: Request) => answer(async () => {
   const { email } = body.parse(await request.json());
-  await resendLinks(email);
+  // After the answer has gone: an address with orders takes longer, because it is sent an email.
+  after(() => resendLinks(email));
   return Response.json({ ok: true });
 });

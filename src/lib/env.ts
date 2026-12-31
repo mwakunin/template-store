@@ -23,6 +23,8 @@ const schema = z.object({
   // The fake M-Pesa hands out paid files for nothing.
   if (e.MPESA_ENV === "fake") ctx.addIssue({ code: "custom", path: ["MPESA_ENV"], message: "must not be fake in production" });
   if (!e.RESEND_API_KEY || !e.EMAIL_FROM) ctx.addIssue({ code: "custom", path: ["RESEND_API_KEY"], message: "RESEND_API_KEY and EMAIL_FROM are required in production" });
+  // Till payments wait for the owner, and only this address hears of them.
+  if (!e.OWNER_EMAIL) ctx.addIssue({ code: "custom", path: ["OWNER_EMAIL"], message: "is required in production" });
 });
 
 let cached: z.infer<typeof schema> | undefined;

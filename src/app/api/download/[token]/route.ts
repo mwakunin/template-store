@@ -1,8 +1,10 @@
 import { readTemplate } from "@/lib/files";
 import { answer } from "@/lib/http";
-import { findOrder, productOf, StoreError, takeDownload } from "@/lib/orders";
+import { downloadsOpen, findOrder, productOf, StoreError, takeDownload } from "@/lib/orders";
 
-export const GET = (_: Request, { params }: { params: Promise<{ token: string }> }) => answer(async () => {
+type Props = { params: Promise<{ token: string }> };
+
+const serve = (method: "GET" | "HEAD", { params }: Props) => answer(async () => {
   const { token } = await params;
   const order = await findOrder(token);
   const product = order && productOf(order);
@@ -10,8 +12,9 @@ export const GET = (_: Request, { params }: { params: Promise<{ token: string }>
   if (order.status !== "paid") throw new StoreError("This order has not been paid yet.", 402);
   // Read first, so a missing file never costs the buyer a download.
   const file = await readTemplate(product, order);
-  await takeDownload(token);
-  return new Response(new Uint8Array(file.data), {
+  if (method === "GET") await takeDownload(token);
+  else if (downloadsOpen(order) === 0) throw new StoreError("This link has run out.", 410);
+  return new Response(method === "GET" ? new Uint8Array(file.data) : null, {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": `attachment; filename="${file.name}"`,
@@ -21,3 +24,7 @@ export const GET = (_: Request, { params }: { params: Promise<{ token: string }>
     },
   });
 });
+
+export const GET = (_: Request, props: Props) => serve("GET", props);
+/** Link checkers ask with HEAD. Without this, Next.js would run GET and use up a download. */
+export const HEAD = (_: Request, props: Props) => serve("HEAD", props);

@@ -38,12 +38,16 @@ export async function sendDownloadLinks(to: string, bought: Order[]): Promise<bo
   }
 }
 
-export async function tellOwner(subject: string, text: string): Promise<void> {
+/** False if it failed. The sweep then tries again. */
+export async function tellOwner(subject: string, text: string): Promise<boolean> {
   const to = env().OWNER_EMAIL;
-  if (!to) { console.warn(`[for the owner] ${subject}: ${text}`); return; }
+  // Only possible on a developer's computer: env.ts insists on it in production.
+  if (!to) { console.warn(`[for the owner] ${subject}: ${text}`); return true; }
   try {
     await send(to, subject, text, `<p>${escape(text)}</p>`);
+    return true;
   } catch (error) {
     console.error(`Could not email the owner about "${subject}":`, error instanceof Error ? error.message : error);
+    return false;
   }
 }

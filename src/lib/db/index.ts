@@ -8,7 +8,11 @@ type Db = NodePgDatabase<typeof schema>;
 const held = globalThis as unknown as { storePool?: Pool; storeDb?: Db };
 
 export function db(): Db {
-  held.storePool ??= new Pool({ connectionString: env().DATABASE_URL, max: 10 });
+  if (!held.storePool) {
+    held.storePool = new Pool({ connectionString: env().DATABASE_URL, max: 10 });
+    // The pool drops an idle connection that breaks. With nobody listening, Node would stop the whole program.
+    held.storePool.on("error", (error) => console.error("An idle database connection broke:", error.message));
+  }
   held.storeDb ??= drizzle(held.storePool, { schema });
   return held.storeDb;
 }
