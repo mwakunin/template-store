@@ -281,6 +281,12 @@ export async function orderState(token: string, askAfterMs = 10_000): Promise<{ 
 
 /** Settles prompts whose buyer closed the page before Safaricom answered, and emails the owner what failed to send. */
 export async function sweep(olderThanMs = 2 * 60_000): Promise<{ checked: number; stillPending: number }> {
+  // Together, so a slow Safaricom can't hold up an email, or a slow email a payment.
+  const [checked] = await Promise.all([askAgain(olderThanMs), tellAgain(olderThanMs)]);
+  return checked;
+}
+
+async function askAgain(olderThanMs: number): Promise<{ checked: number; stillPending: number }> {
   const canAsk = isNotNull(payments.checkoutRequestId);
   const waiting = and(canAsk, eq(payments.status, "pending"), lt(payments.createdAt, ago(olderThanMs)));
   // A payment can succeed after we heard it failed, and that news can get lost
@@ -300,12 +306,14 @@ export async function sweep(olderThanMs = 2 * 60_000): Promise<{ checked: number
     await db().update(payments).set({ checkedAt: new Date() }).where(eq(payments.id, payment.id));
   }
   const [{ left }] = await db().select({ left: count() }).from(payments).where(waiting);
+  return { checked: due.length, stillPending: left };
+}
 
+async function tellAgain(olderThanMs: number): Promise<void> {
   // Marked before sending, so two sweeps at once don't both send it.
   const unsent = await db().update(ownerAlerts).set({ triedAt: new Date() })
     .where(and(isNull(ownerAlerts.sentAt), lt(ownerAlerts.triedAt, ago(olderThanMs)))).returning();
   for (const alert of unsent) await deliver(alert);
-  return { checked: due.length, stillPending: left };
 }
 
 /** Uses up one download, or says why not. One statement, so two clicks can't share the last one. */

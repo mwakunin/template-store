@@ -15,7 +15,7 @@ Excel template store for Kenya: a generator (`templates/`) and a Next.js shop (`
 - **A change today must not change a past month.** Prices and pack sizes go through `changesTable` and `asOf`, which read the value on the line's own date. Money that moves later gets its own date (`laterCols`, or a sheet of payments). Where a thing can change more than once, such as a rent or a claim paid in parts, give each change a line of its own.
 - **A name on Setup can be typed twice.** Add up by `listName` or `listRepeats`, so the second one counts as nothing.
 - **`hyperformula` stays at 3.4.0** (GPL-3.0, tests only). Version 4 is proprietary.
-- **All payment results go through `settle` in `src/lib/orders.ts`.** It must stay safe to call twice and in any order. Nothing goes from paid back to unpaid. An unclear answer from Safaricom is never a failure: only `PromptRefused` means no prompt was sent. Each callback address carries its payment's id.
+- **All payment results go through `settle` in `src/lib/orders.ts`.** It must stay safe to call twice and in any order. Nothing goes from paid back to unpaid. An unclear answer from Safaricom is never a failure: only `PromptRefused` means no prompt was sent. Each callback address carries its payment's id, and no word like "mpesa", which Safaricom may refuse.
 - **What the owner must act on goes through `alertOwner`**, in the transaction that made it true, then `deliver`. The sweep sends it again if the email fails.
 - **A limit counted from rows needs `takeTurns`**, or two requests at once can both pass it.
 - **When raising a version, add the old one to `earlier`** in the catalogue and keep its file. Buyers past their first year still download it.
