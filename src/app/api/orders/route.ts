@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getProduct, isFree } from "@/lib/catalog";
+import { withoutValues } from "@/lib/db";
 import { answer, emailField, phoneField, visitor } from "@/lib/http";
 import { createOrder, orderNumber, sendPrompt, StoreError } from "@/lib/orders";
 
@@ -17,7 +18,7 @@ export const POST = (request: Request) => answer(async () => {
   if (phone) {
     // The order is saved and no prompt went out, so send the buyer to its page to try again.
     try { await sendPrompt(order, phone); } catch (error) {
-      if (!(error instanceof StoreError)) console.error(`Prompt for ${orderNumber(order)} failed:`, error);
+      if (!(error instanceof StoreError)) console.error(`Prompt for ${orderNumber(order)} failed:`, withoutValues(error));
       notice = error instanceof StoreError ? error.message : "We could not send the M-Pesa prompt just now. Try again in a minute.";
     }
   }

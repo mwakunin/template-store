@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { formatKes } from "@/lib/catalog";
+import { withoutValues } from "@/lib/db";
 import { env } from "@/lib/env";
 import { downloadsOpen, orderNumber, orderState } from "@/lib/orders";
 import { OrderPanel } from "./panel";
@@ -9,7 +10,8 @@ export const metadata: Metadata = { title: "Your order", robots: { index: false 
 
 export default async function OrderPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const found = await orderState(token);
+  // Next.js logs what a page throws.
+  const found = await orderState(token).catch((error) => { throw withoutValues(error); });
   if (!found) notFound();
   const { order, state } = found;
   return (

@@ -72,7 +72,7 @@ pnpm --silent orders csv > sales.csv        # paid sales, for issuing eTIMS invo
 
 ## Before selling for real
 
-- [ ] Pick a name, and set the support email and WhatsApp number.
+- [ ] Pick a name, and set it with the support email and WhatsApp number in `src/lib/brand.ts`. Buyers see all three.
 - [ ] Set `APP_URL` to the site's public `https://` address. Download emails and Safaricom's payment messages both go there, so the store won't start in production without it. Keep words like "mpesa" and "safaricom" out of the domain: Safaricom may refuse to send messages to such an address.
 - [ ] Get a till, a Daraja app and Safaricom's go-live approval. Set `MPESA_ENV=production`, the M-Pesa keys, the passkey and the shortcode. The store won't start without them.
 - [ ] Set up Resend with your own domain. The store won't start in production without it.

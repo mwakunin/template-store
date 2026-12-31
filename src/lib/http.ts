@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withoutValues } from "./db";
 import { StoreError, visitorHash } from "./orders";
 import { normalizePhone } from "./mpesa/phone";
 
@@ -17,7 +18,7 @@ export async function answer(work: () => Promise<Response>): Promise<Response> {
     if (error instanceof StoreError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof z.ZodError) return Response.json({ error: error.issues[0].message }, { status: 400 });
     if (error instanceof SyntaxError) return Response.json({ error: "The request could not be read." }, { status: 400 });
-    console.error(error);
+    console.error(withoutValues(error));
     return Response.json({ error: "Something went wrong on our side. Please try again." }, { status: 500 });
   }
 }

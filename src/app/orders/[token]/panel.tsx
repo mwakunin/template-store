@@ -28,8 +28,9 @@ export function OrderPanel({ token, first, email, phone: ordered, price, till, c
   const notice = useSyncExternalStore(never, () => readNotice(token), () => null);
 
   useEffect(() => {
-    // Keep watching a failed payment too: M-Pesa sometimes confirms late.
-    if (status.state === "paid" || status.state === "unpaid") return;
+    // Keep watching a failed or unpaid order too: M-Pesa sometimes confirms late,
+    // and the owner can confirm a payment to the till.
+    if (status.state === "paid") return;
     let current = true; // a slow answer from before the last change is old news
     const timer = setInterval(async () => {
       try {
