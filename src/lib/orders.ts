@@ -47,10 +47,17 @@ const nowPaid = () => ({ status: "paid" as const, paidAt: new Date(), linksEmail
 /** What the link is still good for: nothing once it has expired. */
 export const downloadsOpen = (o: Order): number => (o.linkExpiresAt && o.linkExpiresAt > new Date() ? o.downloadsLeft : 0);
 
-/** Emails links already marked as emailed, and takes the mark off if that fails, so the buyer can ask again at once. */
+export const linkRanOut = () => new StoreError("This link has run out. Ask for a new one on the Get my downloads page.", 410);
+
+/**
+ * Emails links already marked as emailed, and takes the mark off if that fails,
+ * so the buyer can ask again at once. It never throws: the sale is already
+ * saved, and a fault here must not look like a failed one. Nor does `deliver`.
+ */
 async function emailLinks(to: string, bought: Order[]): Promise<boolean> {
   if (await sendDownloadLinks(to, bought)) return true;
-  await db().update(orders).set({ linksEmailedAt: null }).where(inArray(orders.id, bought.map((o) => o.id)));
+  await db().update(orders).set({ linksEmailedAt: null }).where(inArray(orders.id, bought.map((o) => o.id)))
+    .catch((error) => console.error("Could not save that a download email failed:", error));
   return false;
 }
 
@@ -62,7 +69,9 @@ async function alertOwner(tx: Tx, subject: string, text: string): Promise<OwnerA
 
 /** Emails an alert. If that fails it stays unsent, and the sweep tries again. */
 async function deliver({ id, subject, text }: OwnerAlert): Promise<void> {
-  if (await tellOwner(subject, text)) await db().update(ownerAlerts).set({ sentAt: new Date() }).where(eq(ownerAlerts.id, id));
+  if (!(await tellOwner(subject, text))) return;
+  await db().update(ownerAlerts).set({ sentAt: new Date() }).where(eq(ownerAlerts.id, id))
+    .catch((error) => console.error("Could not save that an alert was sent:", error));
 }
 
 /** Lets us count orders from one visitor without storing their address. */
@@ -186,8 +195,8 @@ export async function settle(payment: Payment, outcome: Outcome, amountCents?: n
     if (now.reportedCents !== null && amountCents === undefined) return {};
     if (now.status === "paid" && (!receipt || now.mpesaReceipt)) return {};
     const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).for("update");
-    const [{ others }] = await tx.select({ others: count() }).from(payments)
-      .where(and(eq(payments.orderId, order.id), ne(payments.id, payment.id), eq(payments.status, "paid")));
+    // None if the owner confirmed the order by hand. Then only a code can tell whether this is the same money.
+    const [opener] = await tx.select({ id: payments.id }).from(payments).where(and(eq(payments.orderId, order.id), eq(payments.openedOrder, true)));
     const paidTwice = async () => ({
       alert: await alertOwner(tx, "A buyer paid twice", `Payment ${payment.id} (${receipt ?? "no receipt yet"}) is for ${orderNumber(order)}, which was already paid. Refund it from your till.`),
     });
@@ -202,7 +211,7 @@ export async function settle(payment: Payment, outcome: Outcome, amountCents?: n
       await tx.update(payments).set({ mpesaReceipt: receipt }).where(eq(payments.id, payment.id));
       if (other) return usedElsewhere();
       if (now.openedOrder) await tx.update(orders).set({ mpesaReceipt: receipt }).where(eq(orders.id, order.id));
-      return !now.openedOrder && order.mpesaReceipt !== receipt && others === 0 ? paidTwice() : {};
+      return opener || order.mpesaReceipt === receipt ? {} : paidTwice();
     }
 
     // Money that arrives late still counts, so a prompt we had given up on can
@@ -216,12 +225,12 @@ export async function settle(payment: Payment, outcome: Outcome, amountCents?: n
     if (other) return usedElsewhere();
     // The owner can confirm this same money by hand before Safaricom tells us.
     if (receipt && receipt === order.mpesaReceipt) return {};
-    if (receipt || others > 0) return paidTwice();
+    if (receipt || opener) return paidTwice();
     return {
       alert: await alertOwner(
         tx,
         "Check whether a buyer paid twice",
-        `The M-Pesa prompt for ${orderNumber(order)} was paid, and you had already confirmed that order by hand with code ${order.mpesaReceipt}. Look at your statement. If it shows two payments, refund the second. If it shows one, there is nothing to do.`,
+        `The M-Pesa prompt for ${orderNumber(order)} was paid, and you had already confirmed that order by hand with code ${order.mpesaReceipt}. Look at your statement. If this buyer made a payment besides ${order.mpesaReceipt}, refund it. If not, there is nothing to do.`,
       ),
     };
   });
@@ -309,7 +318,7 @@ export async function takeDownload(token: string): Promise<Order> {
   const found = await findOrder(token);
   if (!found) throw new StoreError("We could not find that order.", 404);
   if (found.status !== "paid") throw new StoreError("This order has not been paid yet.", 402);
-  throw new StoreError("This link has run out. Ask for a new one on the Get my downloads page.", 410);
+  throw linkRanOut();
 }
 
 /** Renews and emails the links for everything bought with an address. Says nothing about whether there was any. */
@@ -329,8 +338,8 @@ export async function claimPayment(token: string, code: string): Promise<void> {
   const clean = code.trim().toUpperCase();
   if (!/^[A-Z0-9]{10}$/.test(clean)) throw new StoreError("An M-Pesa code has 10 letters and numbers, like TLU4AB12CD.");
   const alert = await db().transaction(async (tx) => {
-    const [order] = await tx.update(orders).set({ claimedCode: clean, claims: sql`${orders.claims} + 1` })
-      .where(and(eq(orders.token, token), eq(orders.status, "pending"), lt(orders.claims, CLAIMS_PER_ORDER), sql`${orders.claimedCode} is distinct from ${clean}`)).returning();
+    const [order] = await tx.update(orders).set({ claimedCodes: sql`array_append(${orders.claimedCodes}, ${clean})` })
+      .where(and(eq(orders.token, token), eq(orders.status, "pending"), sql`cardinality(${orders.claimedCodes}) < ${CLAIMS_PER_ORDER}`, sql`${clean} <> all(${orders.claimedCodes})`)).returning();
     return order && alertOwner(
       tx,
       `Check a till payment for ${orderNumber(order)}`,
@@ -340,7 +349,7 @@ export async function claimPayment(token: string, code: string): Promise<void> {
   if (!alert) {
     const found = await findOrder(token);
     if (found?.status !== "pending") throw new StoreError("We could not find an unpaid order.", 404);
-    if (found.claimedCode === clean) return;
+    if (found.claimedCodes.includes(clean)) return;
     throw new StoreError("You have sent us several codes already. We will check them by hand and email you.", 429);
   }
   await deliver(alert);

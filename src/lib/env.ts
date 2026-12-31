@@ -2,6 +2,7 @@ import { z } from "zod";
 
 // Read when first used, not at import, so `next build` works without secrets.
 // src/instrumentation.ts checks them as the server starts.
+const FOR_REAL_MPESA = ["MPESA_CONSUMER_KEY", "MPESA_CONSUMER_SECRET", "MPESA_PASSKEY", "MPESA_SHORTCODE"] as const;
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
   /** Public address of the site, used in emailed links. */
@@ -9,6 +10,10 @@ const schema = z.object({
   /** Signs nothing public; used to hash visitor addresses for rate limits. */
   APP_SECRET: z.string().min(32),
   MPESA_ENV: z.enum(["fake", "sandbox", "production"]),
+  MPESA_CONSUMER_KEY: z.string().optional(),
+  MPESA_CONSUMER_SECRET: z.string().optional(),
+  MPESA_PASSKEY: z.string().optional(),
+  MPESA_SHORTCODE: z.string().optional(),
   MPESA_CALLBACK_SECRET: z.string().min(16),
   CRON_SECRET: z.string().min(16),
   /** The number shown to a buyer whose prompt fails. */
@@ -17,6 +22,10 @@ const schema = z.object({
   EMAIL_FROM: z.string().optional(),
   OWNER_EMAIL: z.string().optional(),
 }).superRefine((e, ctx) => {
+  // Without these every prompt is refused, however often the buyer tries again.
+  for (const key of e.MPESA_ENV === "fake" ? [] : FOR_REAL_MPESA) {
+    if (!e[key]) ctx.addIssue({ code: "custom", path: [key], message: "is required unless MPESA_ENV is fake" });
+  }
   if (process.env.NODE_ENV !== "production") return;
   // Safaricom's callbacks and the emailed links both go to this address.
   if (!e.APP_URL.startsWith("https://")) ctx.addIssue({ code: "custom", path: ["APP_URL"], message: "must be the site's public https:// address in production" });

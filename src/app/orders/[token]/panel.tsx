@@ -56,7 +56,11 @@ export function OrderPanel({ token, first, email, phone: ordered, price, till, c
       {status.state !== "paid" && status.state !== "waiting" && (
         <>
           <p className="rounded-md bg-alert-soft p-5 text-alert">{notice ?? WHY[status.state]}</p>
-          <Retry token={token} phone={phone} price={price} onSent={(to) => { keepNotice(token, undefined); setPhone(to); setStatus((s) => ({ ...s, state: "waiting" })); }} />
+          <Retry token={token} phone={phone} price={price} onSent={(to, now) => {
+            keepNotice(token, undefined);
+            setPhone(to);
+            setStatus((s) => (s.state === "paid" ? s : now)); // a slow answer can come after the payment did
+          }} />
           {till && <PaidByHand token={token} till={till} price={price} claimed={claimed} />}
         </>
       )}
@@ -85,13 +89,14 @@ function Ready({ token, left, email, onDownload }: { token: string; left: number
   );
 }
 
-function Retry({ token, phone, price, onSent }: { token: string; phone: string; price: string; onSent: (phone: string) => void }) {
-  const { post, busy, problem } = usePost(`/api/orders/${token}/prompt`);
+function Retry({ token, phone, price, onSent }: { token: string; phone: string; price: string; onSent: (phone: string, now: Status) => void }) {
+  const { post, busy, problem } = usePost<Status>(`/api/orders/${token}/prompt`);
   return (
     <form className="space-y-4" onSubmit={async (e) => {
       e.preventDefault();
       const to = String(new FormData(e.currentTarget).get("phone"));
-      if (await post({ phone: to })) onSent(to);
+      const now = await post({ phone: to });
+      if (now) onSent(to, now);
     }}>
       <Field label="M-Pesa number" name="phone" type="tel" inputMode="tel" autoComplete="tel" defaultValue={phone} required />
       <Problem>{problem}</Problem>

@@ -20,10 +20,8 @@ export const orders = pgTable("orders", {
   status: text("status").$type<"pending" | "paid">().notNull().default("pending"),
   /** The M-Pesa code, once Safaricom or the owner has confirmed the money. */
   mpesaReceipt: text("mpesa_receipt").unique(),
-  /** A code the buyer typed after paying the till by hand. Not proof of payment. */
-  claimedCode: text("claimed_code"),
-  /** How many codes they have sent. Each one emails the owner, so it is capped. */
-  claims: integer("claims").notNull().default(0),
+  /** Codes the buyer typed after paying the till by hand, newest last. Not proof of payment. Each one emails the owner, so they are capped. */
+  claimedCodes: text("claimed_codes").array().notNull().default([]),
   paidAt: at("paid_at"),
   downloadsLeft: integer("downloads_left").notNull().default(0),
   linkExpiresAt: at("link_expires_at"),

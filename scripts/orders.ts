@@ -16,7 +16,7 @@ const csv = (v: string | number) => `"${String(v).replace(/^([=+\-@])/, "'$1").r
 try {
   if (command === "list") {
     const rows = await db().select().from(orders).orderBy(desc(orders.number)).limit(30);
-    console.table(rows.map((o) => ({ order: orderNumber(o), when: day(o.createdAt), template: o.slug, KES: o.amountCents / 100, status: o.status, code: o.mpesaReceipt ?? (o.claimedCode ? `${o.claimedCode} (check)` : ""), email: o.email })));
+    console.table(rows.map((o) => ({ order: orderNumber(o), when: day(o.createdAt), template: o.slug, KES: o.amountCents / 100, status: o.status, code: o.mpesaReceipt ?? (o.claimedCodes.length > 0 ? `${o.claimedCodes.join(", ")} (check)` : ""), email: o.email })));
   } else if (command === "confirm" && args.length === 2) {
     const order = await confirmByHand(readOrderNumber(args[0]), args[1]);
     console.log(`${orderNumber(order)} is paid. ${order.linksEmailedAt

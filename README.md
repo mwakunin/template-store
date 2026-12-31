@@ -74,7 +74,7 @@ pnpm --silent orders csv > sales.csv        # paid sales, for issuing eTIMS invo
 
 - [ ] Pick a name, and set the support email and WhatsApp number.
 - [ ] Set `APP_URL` to the site's public `https://` address. Download emails and Safaricom's payment messages both go there, so the store won't start in production without it.
-- [ ] Get a till, a Daraja app and Safaricom's go-live approval. Set `MPESA_ENV=production` and the M-Pesa keys.
+- [ ] Get a till, a Daraja app and Safaricom's go-live approval. Set `MPESA_ENV=production`, the M-Pesa keys, the passkey and the shortcode. The store won't start without them.
 - [ ] Set up Resend with your own domain. The store won't start in production without it.
 - [ ] Set `OWNER_EMAIL` to an inbox you read every day. Till payments to check and buyers who paid twice are sent there. The store won't start in production without it.
 - [ ] Buy a template yourself with real M-Pesa money. Check that the file opens and the email arrives.
