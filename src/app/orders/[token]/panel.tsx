@@ -5,12 +5,13 @@ import { button, Field, Problem, quietButton, usePost } from "@/components/form"
 import { keepNotice, readNotice } from "@/components/notice";
 import { maskPhone, normalizePhone } from "@/lib/mpesa/phone";
 
-type State = "waiting" | "paid" | "cancelled" | "failed" | "unpaid";
+type State = "waiting" | "unclear" | "paid" | "cancelled" | "failed" | "unpaid";
 /** `downloadsLeft` is 0 once the link has expired. */
 interface Status { state: State; downloadsLeft: number }
 
 const POLL_MS = 3_000;
-const WHY: Record<"cancelled" | "failed" | "unpaid", string> = {
+const WHY: Record<Exclude<State, "waiting" | "paid">, string> = {
+  unclear: "M-Pesa has not told us yet whether you paid. If you entered your PIN, don't pay again: this page will change by itself when the news comes. If you did not, send the prompt again.",
   cancelled: "The prompt was cancelled on your phone. Nothing was paid.",
   failed: "The payment did not go through. This happens when the PIN is wrong, the balance is too low, or the prompt times out.",
   unpaid: "This order is not paid yet.",
@@ -29,14 +30,17 @@ export function OrderPanel({ token, first, email, phone: ordered, price, till, c
   useEffect(() => {
     // Keep watching a failed payment too: M-Pesa sometimes confirms late.
     if (status.state === "paid" || status.state === "unpaid") return;
+    let current = true; // a slow answer from before the last change is old news
     const timer = setInterval(async () => {
       try {
         const res = await fetch(`/api/orders/${token}`, { cache: "no-store" });
-        if (res.ok) setStatus(await res.json());
-        setOffline(!res.ok);
-      } catch { setOffline(true); }
+        const latest: Status | undefined = res.ok ? await res.json() : undefined;
+        if (!current) return;
+        if (latest) setStatus(latest);
+        setOffline(!latest);
+      } catch { if (current) setOffline(true); }
     }, status.state === "waiting" ? POLL_MS : POLL_MS * 5);
-    return () => clearInterval(timer);
+    return () => { current = false; clearInterval(timer); };
   }, [status.state, token]);
 
   return (
@@ -49,7 +53,7 @@ export function OrderPanel({ token, first, email, phone: ordered, price, till, c
           {offline && <p className="mt-3 text-alert">We lost the connection. If you already paid, your payment is safe and this page will catch up.</p>}
         </div>
       )}
-      {(status.state === "cancelled" || status.state === "failed" || status.state === "unpaid") && (
+      {status.state !== "paid" && status.state !== "waiting" && (
         <>
           <p className="rounded-md bg-alert-soft p-5 text-alert">{notice ?? WHY[status.state]}</p>
           <Retry token={token} phone={phone} price={price} onSent={(to) => { keepNotice(token, undefined); setPhone(to); setStatus((s) => ({ ...s, state: "waiting" })); }} />
@@ -98,7 +102,14 @@ function Retry({ token, phone, price, onSent }: { token: string; phone: string; 
 function PaidByHand({ token, till, price, claimed }: { token: string; till: string; price: string; claimed: boolean }) {
   const { post, busy, problem } = usePost(`/api/orders/${token}/claim`);
   const [sent, setSent] = useState(claimed);
-  if (sent) return <p className="rounded-md bg-brand-soft p-5">Thank you. We will check your M-Pesa code and email your download link.</p>;
+  if (sent) {
+    return (
+      <div className="rounded-md bg-brand-soft p-5">
+        <p>Thank you. We will check your M-Pesa code and email your download link.</p>
+        <button type="button" className="mt-3 font-bold text-brand underline" onClick={() => setSent(false)}>I typed the wrong code</button>
+      </div>
+    );
+  }
   return (
     <form className="space-y-4 border-t border-line pt-6" onSubmit={async (e) => {
       e.preventDefault();

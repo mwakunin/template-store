@@ -19,7 +19,9 @@ try {
     console.table(rows.map((o) => ({ order: orderNumber(o), when: day(o.createdAt), template: o.slug, KES: o.amountCents / 100, status: o.status, code: o.mpesaReceipt ?? (o.claimedCode ? `${o.claimedCode} (check)` : ""), email: o.email })));
   } else if (command === "confirm" && args.length === 2) {
     const order = await confirmByHand(Number(args[0].replace(/\D/g, "")), args[1]);
-    console.log(`${orderNumber(order)} is paid. The link was emailed to ${order.email}.`);
+    console.log(`${orderNumber(order)} is paid. ${order.linksEmailedAt
+      ? `The link was emailed to ${order.email}.`
+      : `The email to ${order.email} failed. Ask the buyer to use the Get my downloads page.`}`);
   } else if (command === "csv") {
     const rows = await db().select().from(orders).where(and(eq(orders.status, "paid"), gt(orders.amountCents, 0))).orderBy(orders.number);
     console.log(["Order", "Paid", "Template", "KES", "M-Pesa code", "Phone", "Email"].map(csv).join(","));

@@ -15,6 +15,13 @@
       "when": 1798646754087,
       "tag": "0001_payment_follow_up",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798719979762,
+      "tag": "0002_owner_alerts",
+      "breakpoints": true
     }
   ]
 }

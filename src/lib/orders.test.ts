@@ -4,19 +4,22 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { GET as download } from "@/app/api/download/[token]/route";
+import { GET as download, HEAD as peek } from "@/app/api/download/[token]/route";
 import { POST as callback } from "@/app/api/mpesa/callback/[secret]/[payment]/route";
 import { POST as startOrder } from "@/app/api/orders/route";
 import { GET as orderStatus } from "@/app/api/orders/[token]/route";
+import { POST as resend } from "@/app/api/resend/route";
 import { fileName, getProduct } from "./catalog";
 import { closeDb, db } from "./db";
-import { orders, payments } from "./db/schema";
+import { orders, ownerAlerts, payments } from "./db/schema";
 import { versionFor } from "./files";
 import * as client from "./mpesa/client";
 import { claimPayment, confirmByHand, createOrder, findOrder, orderState, resendLinks, sendPrompt, sweep, takeDownload } from "./orders";
 
-const mail = vi.hoisted(() => ({ sendDownloadLinks: vi.fn(async () => true), tellOwner: vi.fn(async () => {}) }));
+const mail = vi.hoisted(() => ({ sendDownloadLinks: vi.fn(async () => true), tellOwner: vi.fn(async () => true) }));
 vi.mock("./email", () => mail);
+const later = vi.hoisted(() => vi.fn<(work: () => Promise<void>) => void>());
+vi.mock("next/server", () => ({ after: later }));
 
 const paid = getProduct("monthly-books")!;
 const free = getProduct("daily-cashbook")!;
@@ -35,6 +38,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await db().delete(payments);
   await db().delete(orders);
+  await db().delete(ownerAlerts);
   vi.clearAllMocks();
   query.mockResolvedValue({ state: "unknown" });
   vi.spyOn(client, "mpesa").mockReturnValue({ prompt, query });
@@ -43,6 +47,7 @@ afterAll(closeDb);
 
 const order = (product = paid, visitor = "v") => createOrder({ product, email: "Jane@Example.com", phone: null, wantsNews: false, visitor });
 const paymentOf = async (orderId: string) => (await db().select().from(payments).where(eq(payments.orderId, orderId)))[0];
+const HOUR = 60 * 60_000;
 const ago = (ms: number) => new Date(Date.now() - ms);
 const ageBy = (ms: number) => ({ createdAt: ago(ms) });
 const params = <T extends object>(p: T) => ({ params: Promise.resolve(p) });
@@ -165,6 +170,18 @@ test("a success we failed to save is not acknowledged, and is found by asking, e
   expect(await findOrder(o.token)).toMatchObject({ status: "paid" });
 });
 
+test("the sweep marks a payment as checked only once it has asked about it", async () => {
+  const o = await order();
+  await db().insert(payments).values([1, 2].map((n) => ({ orderId: o.id, phone: PHONE, amountCents: 99_900, checkoutRequestId: `late_${n}`, status: "failed" as const, ...ageBy(HOUR - n) })));
+  const marked: number[] = [];
+  query.mockImplementation(async () => {
+    marked.push((await db().select().from(payments)).filter((p) => p.checkedAt).length);
+    return { state: "unknown" };
+  });
+  await sweep();
+  expect(marked).toEqual([0, 1]);
+});
+
 test("payments that stay unclear don't keep the sweep from the rest", async () => {
   const o = await order();
   const row = (n: number) => ({ orderId: o.id, phone: PHONE, amountCents: 99_900, checkoutRequestId: `old_${n}`, ...ageBy(60 * 60_000 - n * 1_000) });
@@ -197,6 +214,37 @@ test("a buyer who pays two prompts gets the file and the owner hears of it", asy
   await safaricom(second.checkoutRequestId!, 0, { receipt: "TLU4ZZ99ZZ" });
   expect(await findOrder(o.token)).toMatchObject({ status: "paid", mpesaReceipt: "TLU4AB12CD" });
   expect(mail.tellOwner).toHaveBeenCalledWith("A buyer paid twice", expect.stringContaining("TLU4ZZ99ZZ"));
+});
+
+test("a second payment is found by asking, even when its order is already paid", async () => {
+  const { o, id } = await prompted();
+  await safaricom(id, 1037);
+  await sendPrompt(o, PHONE);
+  const second = (await db().select().from(payments).where(eq(payments.status, "pending")))[0];
+  await safaricom(second.checkoutRequestId!, 0);
+  query.mockResolvedValue({ state: "paid", code: 0, text: "" });
+  await sweep();
+  expect(query).toHaveBeenCalledExactlyOnceWith(id);
+  expect(mail.tellOwner).toHaveBeenCalledExactlyOnceWith("A buyer paid twice", expect.anything());
+  expect(await findOrder(o.token)).toMatchObject({ status: "paid", mpesaReceipt: "TLU4AB12CD" });
+});
+
+test("an email to the owner that failed is sent again by the sweep, once", async () => {
+  const o = await order();
+  mail.tellOwner.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+  await claimPayment(o.token, "TLU4AB12CD");
+  await claimPayment(o.token, "TLU4AB12CD");
+  await sweep();
+  expect(mail.tellOwner).toHaveBeenCalledTimes(1); // too soon: the first try may still be running
+  for (let tries = 2; tries <= 3; tries++) {
+    await db().update(ownerAlerts).set({ triedAt: ago(5 * 60_000) });
+    await Promise.all([sweep(), sweep()]);
+    expect(mail.tellOwner).toHaveBeenCalledTimes(tries);
+  }
+  expect(mail.tellOwner).toHaveBeenLastCalledWith(expect.any(String), expect.stringContaining("TLU4AB12CD"));
+  await db().update(ownerAlerts).set({ triedAt: ago(5 * 60_000) });
+  await sweep();
+  expect(mail.tellOwner).toHaveBeenCalledTimes(3);
 });
 
 test("money the owner confirmed first is not called a second payment when Safaricom's news comes", async () => {
@@ -246,6 +294,17 @@ test("a prompt with no clear answer can still be paid, and is given up on once i
   expect(await paymentOf(o.id)).toMatchObject({ checkoutRequestId: "ws_late" });
 });
 
+test("a buyer isn't left waiting when Safaricom never gives a clear answer", async () => {
+  const { o, id } = await prompted();
+  expect(await orderState(o.token, -1)).toMatchObject({ state: "waiting" });
+  await db().update(payments).set(ageBy(80_000));
+  expect(await orderState(o.token)).toMatchObject({ state: "unclear" });
+  await sendPrompt(o, PHONE);
+  expect(await orderState(o.token)).toMatchObject({ state: "waiting" });
+  await safaricom(id, 0); // the first prompt was paid after all
+  expect(await orderState(o.token)).toMatchObject({ state: "paid" });
+});
+
 test("a prompt Safaricom refuses can be tried again at once", async () => {
   const o = await order();
   prompt.mockRejectedValueOnce(new client.PromptRefused("no"));
@@ -259,6 +318,27 @@ test("the last download can't be used twice at the same moment", async () => {
   await db().update(orders).set({ downloadsLeft: 1 });
   const results = await Promise.allSettled([takeDownload(o.token), takeDownload(o.token), takeDownload(o.token)]);
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+});
+
+test("looking at a download link without opening it uses nothing up", async () => {
+  const o = await order(free);
+  const res = await peek(new Request("http://x", { method: "HEAD" }), params({ token: o.token }));
+  expect([res.status, res.headers.get("content-length"), await res.text()]).toEqual([200, String("file for daily-cashbook".length), ""]);
+  expect(await findOrder(o.token)).toMatchObject({ downloadsLeft: 5 });
+  await db().update(orders).set({ downloadsLeft: 0 });
+  expect((await peek(new Request("http://x"), params({ token: o.token }))).status).toBe(410);
+  expect((await peek(new Request("http://x"), params({ token: (await order()).token }))).status).toBe(402);
+});
+
+test("asking for links answers before anything is looked up, so its speed gives nothing away", async () => {
+  await order(free);
+  await db().update(orders).set({ linksEmailedAt: null });
+  mail.sendDownloadLinks.mockClear();
+  const res = await resend(new Request("http://x", { method: "POST", body: JSON.stringify({ email: "jane@example.com" }) }));
+  expect(await res.json()).toEqual({ ok: true });
+  expect(mail.sendDownloadLinks).not.toHaveBeenCalled();
+  await later.mock.calls[0][0]();
+  expect(mail.sendDownloadLinks).toHaveBeenCalledOnce();
 });
 
 test("an old link stops working and a new one can be asked for", async () => {
@@ -295,6 +375,13 @@ test("a buyer keeps the last version from their first year", () => {
   const boughtOn = (day: string) => versionFor(product, { version: "1.0", createdAt: new Date(day) });
   expect(boughtOn("2027-01-05")).toBe("1.1");
   expect(boughtOn("2027-07-01")).toBe("1.2");
+  // The same day a year later still counts, in Kenyan time and across a leap day.
+  expect(boughtOn("2027-06-01T20:59:00Z")).toBe("1.2");
+  expect(boughtOn("2027-05-31T21:00:00Z")).toBe("1.2");
+  expect(boughtOn("2027-05-31T20:59:00Z")).toBe("1.1");
+  const leap = { ...paid, version: "1.1", updatedOn: "2029-03-01", earlier: [{ version: "1.0", updatedOn: "2026-12-30" }] };
+  expect(versionFor(leap, { version: "1.0", createdAt: new Date("2028-02-29T09:00:00Z") })).toBe("1.1");
+  expect(versionFor(leap, { version: "1.0", createdAt: new Date("2028-02-28T09:00:00Z") })).toBe("1.0");
 });
 
 test("resending never opens an unpaid order", async () => {
@@ -312,6 +399,13 @@ test("a typed code opens nothing until the owner confirms it, and works once", a
   expect(await findOrder(a.token)).toMatchObject({ status: "pending", claimedCode: "TLU4AB12CD" });
   expect(await confirmByHand(a.number, "TLU4AB12CD")).toMatchObject({ status: "paid" });
   await expect(confirmByHand(b.number, "TLU4AB12CD")).rejects.toThrow("already used");
+});
+
+test("confirming by hand says when the email to the buyer failed", async () => {
+  const [a, b] = [await order(), await order()];
+  mail.sendDownloadLinks.mockResolvedValueOnce(false);
+  expect(await confirmByHand(a.number, "TLU4AB12CD")).toMatchObject({ status: "paid", linksEmailedAt: null });
+  expect(await confirmByHand(b.number, "TLU4AB12CE")).toMatchObject({ status: "paid", linksEmailedAt: expect.any(Date) });
 });
 
 test("one order can't fill the owner's inbox with codes", async () => {

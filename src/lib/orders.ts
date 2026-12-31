@@ -4,7 +4,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { getProduct, isFree, type Product } from "./catalog";
 import { db } from "./db";
-import { orders, payments, type Order, type Payment } from "./db/schema";
+import { orders, ownerAlerts, payments, type Order, type OwnerAlert, type Payment } from "./db/schema";
 import { sendDownloadLinks, tellOwner } from "./email";
 import { env } from "./env";
 import { onSale } from "./files";
@@ -42,9 +42,21 @@ const nowPaid = () => ({ status: "paid" as const, paidAt: new Date(), linksEmail
 export const downloadsOpen = (o: Order): number => (o.linkExpiresAt && o.linkExpiresAt > new Date() ? o.downloadsLeft : 0);
 
 /** Emails links already marked as emailed, and takes the mark off if that fails, so the buyer can ask again at once. */
-async function emailLinks(to: string, bought: Order[]): Promise<void> {
-  if (await sendDownloadLinks(to, bought)) return;
+async function emailLinks(to: string, bought: Order[]): Promise<boolean> {
+  if (await sendDownloadLinks(to, bought)) return true;
   await db().update(orders).set({ linksEmailedAt: null }).where(inArray(orders.id, bought.map((o) => o.id)));
+  return false;
+}
+
+/** Saves something the owner must hear, in the transaction that made it true. Follow it with `deliver`. */
+async function alertOwner(tx: Tx, subject: string, text: string): Promise<OwnerAlert> {
+  const [alert] = await tx.insert(ownerAlerts).values({ subject, text }).returning();
+  return alert;
+}
+
+/** Emails an alert. If that fails it stays unsent, and the sweep tries again. */
+async function deliver({ id, subject, text }: OwnerAlert): Promise<void> {
+  if (await tellOwner(subject, text)) await db().update(ownerAlerts).set({ sentAt: new Date() }).where(eq(ownerAlerts.id, id));
 }
 
 /** Lets us count orders from one visitor without storing their address. */
@@ -151,29 +163,35 @@ export async function settle(payment: Payment, outcome: Outcome, amountCents?: n
   }
   if (amountCents !== undefined && amountCents !== payment.amountCents) {
     // Saved, because asking Safaricom gives no amount and would open the order.
-    const [wrong] = await db().update(payments).set({ reportedCents: amountCents })
-      .where(and(eq(payments.id, payment.id), sql`${payments.reportedCents} is distinct from ${amountCents}`)).returning();
-    if (!wrong) return;
+    const alert = await db().transaction(async (tx) => {
+      const [wrong] = await tx.update(payments).set({ reportedCents: amountCents })
+        .where(and(eq(payments.id, payment.id), sql`${payments.reportedCents} is distinct from ${amountCents}`)).returning();
+      return wrong && alertOwner(tx, "A payment has the wrong amount", `Payment ${payment.id} was for ${payment.amountCents / 100} but M-Pesa reported ${amountCents / 100}. ${wrong.status === "paid" ? "The file had already been released." : "The file was not released."}`);
+    });
+    if (!alert) return;
     console.error(`Payment ${payment.id}: Safaricom reported ${amountCents} cents, expected ${payment.amountCents}`);
-    await tellOwner("A payment has the wrong amount", `Payment ${payment.id} was for ${payment.amountCents / 100} but M-Pesa reported ${amountCents / 100}. ${wrong.status === "paid" ? "The file had already been released." : "The file was not released."}`);
+    await deliver(alert);
     return;
   }
 
   const { receipt } = outcome;
-  const result = await db().transaction(async (tx) => {
+  const { opened, alert } = await db().transaction(async (tx): Promise<{ opened?: Order; alert?: OwnerAlert }> => {
     const [now] = await tx.select().from(payments).where(eq(payments.id, payment.id)).for("update");
-    if (now.reportedCents !== null && amountCents === undefined) return { kind: "nothing" as const };
+    if (now.reportedCents !== null && amountCents === undefined) return {};
     const [order] = await tx.select().from(orders).where(eq(orders.id, payment.orderId)).for("update");
     const [{ others }] = await tx.select({ others: count() }).from(payments)
       .where(and(eq(payments.orderId, order.id), ne(payments.id, payment.id), eq(payments.status, "paid")));
+    const paidTwice = async () => ({
+      alert: await alertOwner(tx, "A buyer paid twice", `Payment ${payment.id} (${receipt ?? "no receipt yet"}) is for ${orderNumber(order)}, which was already paid. Refund it from your till.`),
+    });
 
     if (now.status === "paid") {
       // Our own question can win the race, and only the callback has the receipt.
-      if (!receipt || now.mpesaReceipt) return { kind: "nothing" as const };
+      if (!receipt || now.mpesaReceipt) return {};
       await tx.update(payments).set({ mpesaReceipt: receipt }).where(eq(payments.id, payment.id));
       if (!order.mpesaReceipt) await tx.update(orders).set({ mpesaReceipt: receipt }).where(eq(orders.id, order.id));
       const second = order.mpesaReceipt && order.mpesaReceipt !== receipt && others === 0;
-      return second ? { kind: "paidTwice" as const, order } : { kind: "nothing" as const };
+      return second ? paidTwice() : {};
     }
 
     // Money that arrives late still counts, so a prompt we had given up on can
@@ -181,23 +199,22 @@ export async function settle(payment: Payment, outcome: Outcome, amountCents?: n
     await tx.update(payments).set({ status: "paid", resultCode: 0, resultText: outcome.text, mpesaReceipt: receipt, settledAt: new Date() }).where(eq(payments.id, payment.id));
     if (order.status === "pending") {
       const [opened] = await tx.update(orders).set({ mpesaReceipt: receipt, ...nowPaid() }).where(eq(orders.id, order.id)).returning();
-      return { kind: "opened" as const, order: opened };
+      return { opened };
     }
     // The owner can confirm this same money by hand before Safaricom tells us.
-    if (receipt && receipt === order.mpesaReceipt) return { kind: "nothing" as const };
-    return { kind: receipt || others > 0 ? ("paidTwice" as const) : ("maybeTwice" as const), order };
+    if (receipt && receipt === order.mpesaReceipt) return {};
+    if (receipt || others > 0) return paidTwice();
+    return {
+      alert: await alertOwner(
+        tx,
+        "Check whether a buyer paid twice",
+        `The M-Pesa prompt for ${orderNumber(order)} was paid, and you had already confirmed that order by hand with code ${order.mpesaReceipt}. Look at your statement. If it shows two payments, refund the second. If it shows one, there is nothing to do.`,
+      ),
+    };
   });
 
-  if (result.kind === "opened") await emailLinks(result.order.email, [result.order]);
-  if (result.kind === "paidTwice") {
-    await tellOwner("A buyer paid twice", `Payment ${payment.id} (${receipt ?? "no receipt yet"}) is for ${orderNumber(result.order)}, which was already paid. Refund it from your till.`);
-  }
-  if (result.kind === "maybeTwice") {
-    await tellOwner(
-      "Check whether a buyer paid twice",
-      `The M-Pesa prompt for ${orderNumber(result.order)} was paid, and you had already confirmed that order by hand with code ${result.order.mpesaReceipt}. Look at your statement. If it shows two payments, refund the second. If it shows one, there is nothing to do.`,
-    );
-  }
+  if (opened) await emailLinks(opened.email, [opened]);
+  if (alert) await deliver(alert);
 }
 
 /** Settles what a callback says. False if it isn't about a prompt of ours. */
@@ -225,7 +242,8 @@ async function ask(payment: Payment): Promise<void> {
   }
 }
 
-export type OrderState = "waiting" | "paid" | "cancelled" | "failed" | "unpaid";
+/** "unclear": the prompt must have closed by now, and Safaricom still can't say what became of it. */
+export type OrderState = "waiting" | "unclear" | "paid" | "cancelled" | "failed" | "unpaid";
 
 /** What the order page shows. Asks Safaricom if the callback is taking long. */
 export async function orderState(token: string, askAfterMs = 10_000): Promise<{ order: Order; state: OrderState } | undefined> {
@@ -239,25 +257,35 @@ export async function orderState(token: string, askAfterMs = 10_000): Promise<{ 
     if (order.status === "paid") return { order, state: "paid" };
   }
   if (!payment) return { order, state: "unpaid" };
-  return { order, state: payment.status === "pending" ? "waiting" : payment.status === "cancelled" ? "cancelled" : "failed" };
+  if (payment.status === "pending") return { order, state: payment.createdAt < ago(PROMPT_OPEN_MS) ? "unclear" : "waiting" };
+  return { order, state: payment.status === "cancelled" ? "cancelled" : "failed" };
 }
 
-/** Settles prompts whose buyer closed the page before Safaricom answered. */
+/** Settles prompts whose buyer closed the page before Safaricom answered, and emails the owner what failed to send. */
 export async function sweep(olderThanMs = 2 * 60_000): Promise<{ checked: number; stillPending: number }> {
   const waiting = and(eq(payments.status, "pending"), lt(payments.createdAt, ago(olderThanMs)));
   // A payment can succeed after we heard it failed, and that news can get lost
-  // too. So for a day, ask about those once an hour.
+  // too. So for a day, ask about those once an hour, even if another prompt has
+  // paid the order since: this one would be a second payment.
   const maybeLate = and(
-    inArray(payments.status, ["failed", "cancelled"]), isNotNull(payments.checkoutRequestId), eq(orders.status, "pending"),
+    inArray(payments.status, ["failed", "cancelled"]), isNotNull(payments.checkoutRequestId),
     gt(payments.createdAt, ago(24 * HOUR_MS)), or(isNull(payments.checkedAt), lt(payments.checkedAt, ago(HOUR_MS))),
   );
   // Longest unasked first, so payments that stay unclear can't keep the others waiting.
-  const due = await db().select({ payment: payments }).from(payments).innerJoin(orders, eq(orders.id, payments.orderId))
+  const due = await db().select().from(payments)
     .where(and(isNull(payments.reportedCents), or(waiting, maybeLate)))
     .orderBy(sql`${payments.checkedAt} asc nulls first`, asc(payments.createdAt)).limit(50);
-  if (due.length > 0) await db().update(payments).set({ checkedAt: new Date() }).where(inArray(payments.id, due.map((d) => d.payment.id)));
-  for (const { payment } of due) await ask(payment);
+  for (const payment of due) {
+    await ask(payment);
+    // Marked one at a time, so a sweep that stops half way leaves the rest for the next one.
+    await db().update(payments).set({ checkedAt: new Date() }).where(eq(payments.id, payment.id));
+  }
   const [{ left }] = await db().select({ left: count() }).from(payments).where(waiting);
+
+  // Marked before sending, so two sweeps at once don't both send it.
+  const unsent = await db().update(ownerAlerts).set({ triedAt: new Date() })
+    .where(and(isNull(ownerAlerts.sentAt), lt(ownerAlerts.triedAt, ago(olderThanMs)))).returning();
+  for (const alert of unsent) await deliver(alert);
   return { checked: due.length, stillPending: left };
 }
 
@@ -290,21 +318,25 @@ export async function resendLinks(email: string): Promise<void> {
 export async function claimPayment(token: string, code: string): Promise<void> {
   const clean = code.trim().toUpperCase();
   if (!/^[A-Z0-9]{10}$/.test(clean)) throw new StoreError("An M-Pesa code has 10 letters and numbers, like TLU4AB12CD.");
-  const [order] = await db().update(orders).set({ claimedCode: clean, claims: sql`${orders.claims} + 1` })
-    .where(and(eq(orders.token, token), eq(orders.status, "pending"), lt(orders.claims, CLAIMS_PER_ORDER), sql`${orders.claimedCode} is distinct from ${clean}`)).returning();
-  if (!order) {
+  const alert = await db().transaction(async (tx) => {
+    const [order] = await tx.update(orders).set({ claimedCode: clean, claims: sql`${orders.claims} + 1` })
+      .where(and(eq(orders.token, token), eq(orders.status, "pending"), lt(orders.claims, CLAIMS_PER_ORDER), sql`${orders.claimedCode} is distinct from ${clean}`)).returning();
+    return order && alertOwner(
+      tx,
+      `Check a till payment for ${orderNumber(order)}`,
+      `${order.email} says they paid KES ${order.amountCents / 100} with code ${clean}. Find it on your till statement, then run: pnpm orders confirm ${orderNumber(order)} ${clean}`,
+    );
+  });
+  if (!alert) {
     const found = await findOrder(token);
     if (found?.status !== "pending") throw new StoreError("We could not find an unpaid order.", 404);
     if (found.claimedCode === clean) return;
     throw new StoreError("You have sent us several codes already. We will check them by hand and email you.", 429);
   }
-  await tellOwner(
-    `Check a till payment for ${orderNumber(order)}`,
-    `${order.email} says they paid KES ${order.amountCents / 100} with code ${clean}. Find it on your till statement, then run: pnpm orders confirm ${orderNumber(order)} ${clean}`,
-  );
+  await deliver(alert);
 }
 
-/** Run by the owner after seeing the money on the till statement. */
+/** Run by the owner after seeing the money on the till statement. `linksEmailedAt` is empty if the email failed. */
 export async function confirmByHand(number: number, code: string): Promise<Order> {
   const receipt = code.trim().toUpperCase();
   const [used] = await db().select({ number: orders.number }).from(orders).where(eq(orders.mpesaReceipt, receipt));
@@ -312,8 +344,7 @@ export async function confirmByHand(number: number, code: string): Promise<Order
   const [order] = await db().update(orders).set({ mpesaReceipt: receipt, ...nowPaid() })
     .where(and(eq(orders.number, number), eq(orders.status, "pending"))).returning();
   if (!order) throw new StoreError("There is no unpaid order with that number.", 404);
-  await emailLinks(order.email, [order]);
-  return order;
+  return (await emailLinks(order.email, [order])) ? order : { ...order, linksEmailedAt: null };
 }
 
 export const productOf = (order: Order): Product | undefined => getProduct(order.slug);

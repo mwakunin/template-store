@@ -65,5 +65,16 @@ export const payments = pgTable("payments", {
   check("payments_status_check", sql`${t.status} in ('pending', 'paid', 'cancelled', 'failed')`),
 ]);
 
+/** What the owner must act on. Saved together with what happened, and emailed until it goes through. */
+export const ownerAlerts = pgTable("owner_alerts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  subject: text("subject").notNull(),
+  text: text("text").notNull(),
+  /** When we last tried to email it. */
+  triedAt: at("tried_at").notNull().defaultNow(),
+  sentAt: at("sent_at"),
+}, (t) => [index("owner_alerts_unsent_idx").on(t.triedAt).where(sql`${t.sentAt} is null`)]);
+
 export type Order = typeof orders.$inferSelect;
 export type Payment = typeof payments.$inferSelect;
+export type OwnerAlert = typeof ownerAlerts.$inferSelect;
