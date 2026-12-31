@@ -1,0 +1,23 @@
+# Local databases for the store. Port 5440 keeps clear of the Brixa containers
+# (5438, 5439, 6383). Bound to 127.0.0.1 so nothing else on the network can reach it.
+name: template-store
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: template-store-postgres
+    environment:
+      POSTGRES_USER: store
+      POSTGRES_PASSWORD: store
+      POSTGRES_DB: store_dev
+    ports:
+      - "127.0.0.1:5440:5432"
+    volumes:
+      - store_data:/var/lib/postgresql/data
+      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U store -d store_dev]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+volumes:
+  store_data:
