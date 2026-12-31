@@ -37,7 +37,7 @@ const RATE_ROWS = [
   { key: "nssfRate", label: "NSSF, employee and employer each", value: R.nssfRate, format: FORMAT.rate },
   { key: "nssfLow", label: "NSSF lower limit (Tier I)", value: R.nssfLowerLimit, format: "#,##0" },
   { key: "nssfHigh", label: "NSSF upper limit (Tier II)", value: R.nssfUpperLimit, format: "#,##0" },
-  { key: "nssfExtra", label: "NSSF: share of overtime and bonuses it is charged on", value: R.nssfShareOfExtras, format: "0%" },
+  { key: "nssfExtra", label: "NSSF on overtime and bonuses, share charged", value: R.nssfShareOfExtras, format: "0%" },
   { key: "shifRate", label: "SHIF, employee only", value: R.shifRate, format: FORMAT.rate },
   { key: "shifMin", label: "SHIF, least in a month", value: R.shifMinimum, format: "#,##0" },
   { key: "levy", label: "Housing Levy, employee and employer each", value: R.housingLevyRate, format: FORMAT.rate },
