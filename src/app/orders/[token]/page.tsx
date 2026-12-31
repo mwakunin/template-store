@@ -23,7 +23,7 @@ export default async function OrderPage({ params }: { params: Promise<{ token: s
         phone={order.phone ? `0${order.phone.slice(3)}` : ""}
         price={formatKes(order.amountCents)}
         till={env().MPESA_TILL_DISPLAY}
-        claimed={Boolean(order.claimedCode)}
+        claimed={order.claimedCodes.length > 0}
       />
     </div>
   );

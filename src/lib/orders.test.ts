@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { GET as download, HEAD as peek } from "@/app/api/download/[token]/route";
 import { POST as callback } from "@/app/api/mpesa/callback/[secret]/[payment]/route";
 import { POST as startOrder } from "@/app/api/orders/route";
+import { POST as promptAgain } from "@/app/api/orders/[token]/prompt/route";
 import { GET as orderStatus } from "@/app/api/orders/[token]/route";
 import { POST as resend } from "@/app/api/resend/route";
 import { fileName, getProduct } from "./catalog";
@@ -293,6 +294,39 @@ test("with no receipt to compare, the owner is asked to check, not to refund", a
   expect(mail.tellOwner).toHaveBeenLastCalledWith("A buyer paid twice", expect.stringContaining("TLU4ZZ99ZZ"));
 });
 
+test("only the payment the owner didn't confirm is to be refunded, whichever news comes first", async () => {
+  const about = (subject: string) => (mail.tellOwner.mock.calls as unknown as [string, string][]).filter((c) => c[0] === subject).map((c) => c[1]);
+  for (const [n, extraKnown] of [true, false].entries()) {
+    mail.tellOwner.mockClear();
+    const [mine, extra] = [`TLU4AB12M${n}`, `TLU4AB12X${n}`];
+    const { o, id: a } = await prompted();
+    await db().update(payments).set({ phone: "254700000009", ...ageBy(3 * 60_000) });
+    await sendPrompt(o, PHONE);
+    await db().update(payments).set(ageBy(3 * 60_000));
+    const b = (await db().select().from(payments).where(eq(payments.orderId, o.id))).find((p) => p.checkoutRequestId !== a)!.checkoutRequestId!;
+    await confirmByHand(o.number, mine); // the code of the second prompt
+    if (extraKnown) await safaricom(a, 0, { receipt: extra });
+    query.mockResolvedValue({ state: "paid", code: 0, text: "" });
+    await sweep();
+    await safaricom(b, 0, { receipt: mine });
+    await safaricom(a, 0, { receipt: extra });
+    expect(about("A buyer paid twice")).toEqual([expect.stringContaining(extra)]);
+    expect(about("Check whether a buyer paid twice")).toHaveLength(extraKnown ? 1 : 2);
+    expect(await findOrder(o.token)).toMatchObject({ mpesaReceipt: mine });
+  }
+});
+
+test("asking for another prompt says so when the first one was paid after all", async () => {
+  const { o } = await prompted();
+  const again = async () => (await promptAgain(new Request("http://x", { method: "POST", body: JSON.stringify({ phone: "0712345678" }) }), params({ token: o.token }))).json();
+  await db().update(payments).set(ageBy(80_000));
+  expect(await again()).toEqual({ state: "waiting", downloadsLeft: 0 });
+  await db().update(payments).set(ageBy(80_000));
+  query.mockResolvedValue({ state: "paid", code: 0, text: "" });
+  expect(await again()).toEqual({ state: "paid", downloadsLeft: 5 });
+  expect(prompt).toHaveBeenCalledTimes(2);
+});
+
 test("a phone gets at most three prompts in ten minutes, across orders", async () => {
   for (let i = 0; i < 3; i++) await sendPrompt(await order(paid, `v${i}`), PHONE);
   await expect(sendPrompt(await order(paid, "v4"), PHONE)).rejects.toThrow("several prompts");
@@ -362,6 +396,22 @@ test("the last download can't be used twice at the same moment", async () => {
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
 });
 
+test("a used-up link says so even if the file is missing, and a missing file uses nothing up", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const o = await order(free);
+  const file = path.join(process.env.TEMPLATES_DIR!, fileName(free));
+  const both = async () => [await download(new Request("http://x"), params({ token: o.token })), await peek(new Request("http://x"), params({ token: o.token }))].map((r) => r.status);
+  rmSync(file);
+  try {
+    expect(await both()).toEqual([500, 500]);
+    expect(await findOrder(o.token)).toMatchObject({ downloadsLeft: 5 });
+    await db().update(orders).set({ downloadsLeft: 0 });
+    expect(await both()).toEqual([410, 410]);
+    await db().update(orders).set({ downloadsLeft: 5, linkExpiresAt: ago(1) });
+    expect(await both()).toEqual([410, 410]);
+  } finally { writeFileSync(file, `file for ${free.slug}`); log.mockRestore(); }
+});
+
 test("looking at a download link without opening it uses nothing up", async () => {
   const o = await order(free);
   const res = await peek(new Request("http://x", { method: "HEAD" }), params({ token: o.token }));
@@ -426,6 +476,24 @@ test("a buyer keeps the last version from their first year", () => {
   expect(versionFor(leap, { version: "1.0", createdAt: new Date("2028-02-28T09:00:00Z") })).toBe("1.0");
 });
 
+test("a sale that is saved stays a sale when its email fails and the database goes away", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const goesAway = () => vi.spyOn(db(), "update").mockImplementationOnce(() => ({ set: () => ({ where: () => Promise.reject(new Error("database is down")) }) }) as never);
+  mail.sendDownloadLinks.mockResolvedValueOnce(false);
+  let broken = goesAway();
+  const res = await startOrder(new Request("http://x", { method: "POST", body: JSON.stringify({ slug: free.slug, email: "a@b.co" }) }));
+  broken.mockRestore();
+  expect(res.status).toBe(201);
+  expect(await findOrder((await res.json()).token)).toMatchObject({ status: "paid" });
+
+  const o = await order();
+  broken = goesAway(); // after the alert to the owner went out
+  await expect(claimPayment(o.token, "TLU4AB12CD")).resolves.toBeUndefined();
+  broken.mockRestore();
+  expect(log).toHaveBeenCalledTimes(2);
+  log.mockRestore();
+});
+
 test("resending never opens an unpaid order", async () => {
   const o = await order();
   await resendLinks("jane@example.com");
@@ -438,7 +506,7 @@ test("a typed code opens nothing until the owner confirms it, and works once", a
   await claimPayment(a.token, "tlu4ab12cd");
   await claimPayment(a.token, "TLU4AB12CD");
   expect(mail.tellOwner).toHaveBeenCalledOnce();
-  expect(await findOrder(a.token)).toMatchObject({ status: "pending", claimedCode: "TLU4AB12CD" });
+  expect(await findOrder(a.token)).toMatchObject({ status: "pending", claimedCodes: ["TLU4AB12CD"] });
   expect(await confirmByHand(a.number, "TLU4AB12CD")).toMatchObject({ status: "paid" });
   await expect(confirmByHand(b.number, "TLU4AB12CD")).rejects.toThrow("already used");
 });
@@ -486,6 +554,14 @@ test("confirming by hand says when the email to the buyer failed", async () => {
   mail.sendDownloadLinks.mockResolvedValueOnce(false);
   expect(await confirmByHand(a.number, "TLU4AB12CD")).toMatchObject({ status: "paid", linksEmailedAt: null });
   expect(await confirmByHand(b.number, "TLU4AB12CE")).toMatchObject({ status: "paid", linksEmailedAt: expect.any(Date) });
+});
+
+test("a code sent before counts once, even with another in between", async () => {
+  const o = await order();
+  for (const code of ["TLU4AB12CA", "TLU4AB12CB", "TLU4AB12CA", "tlu4ab12cb", "TLU4AB12CC", "TLU4AB12CA"]) await claimPayment(o.token, code);
+  expect(mail.tellOwner).toHaveBeenCalledTimes(3);
+  expect(await findOrder(o.token)).toMatchObject({ claimedCodes: ["TLU4AB12CA", "TLU4AB12CB", "TLU4AB12CC"] });
+  await expect(claimPayment(o.token, "TLU4AB12CD")).rejects.toThrow("several codes");
 });
 
 test("one order can't fill the owner's inbox with codes", async () => {
