@@ -3,7 +3,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { getProduct, isFree, type Product } from "./catalog";
-import { db } from "./db";
+import { db, withoutValues } from "./db";
 import { orders, ownerAlerts, payments, type Order, type OwnerAlert, type Payment } from "./db/schema";
 import { sendDownloadLinks, tellOwner } from "./email";
 import { env } from "./env";
@@ -57,7 +57,7 @@ export const linkRanOut = () => new StoreError("This link has run out. Ask for a
 async function emailLinks(to: string, bought: Order[]): Promise<boolean> {
   if (await sendDownloadLinks(to, bought)) return true;
   await db().update(orders).set({ linksEmailedAt: null }).where(inArray(orders.id, bought.map((o) => o.id)))
-    .catch((error) => console.error("Could not save that a download email failed:", error));
+    .catch((error) => console.error("Could not save that a download email failed:", withoutValues(error)));
   return false;
 }
 
@@ -71,7 +71,7 @@ async function alertOwner(tx: Tx, subject: string, text: string): Promise<OwnerA
 async function deliver({ id, subject, text }: OwnerAlert): Promise<void> {
   if (!(await tellOwner(subject, text))) return;
   await db().update(ownerAlerts).set({ sentAt: new Date() }).where(eq(ownerAlerts.id, id))
-    .catch((error) => console.error("Could not save that an alert was sent:", error));
+    .catch((error) => console.error("Could not save that an alert was sent:", withoutValues(error)));
 }
 
 /** Lets us count orders from one visitor without storing their address. */
@@ -156,7 +156,7 @@ export async function sendPrompt(order: Order, phone: string): Promise<void> {
     await db().update(payments).set({ checkoutRequestId }).where(eq(payments.id, payment.id));
   } catch (error) {
     // The prompt is out, so this is not a failure either. The callback brings the id again.
-    console.error(`Could not save ${checkoutRequestId} for payment ${payment.id}:`, error);
+    console.error(`Could not save ${checkoutRequestId} for payment ${payment.id}:`, withoutValues(error));
   }
 }
 
@@ -255,8 +255,9 @@ async function ask(payment: Payment): Promise<void> {
   if (!payment.checkoutRequestId) return;
   try {
     await settle(payment, await mpesa().query(payment.checkoutRequestId));
-  } catch (error) {
+  } catch (fault) {
     // Safaricom being down says nothing about the payment. Leave it pending.
+    const error = withoutValues(fault);
     console.warn(`Could not check payment ${payment.id}:`, error instanceof Error ? error.message : error);
   }
 }
@@ -341,10 +342,16 @@ export async function resendLinks(email: string): Promise<void> {
   if (due.length > 0) await emailLinks(address, due);
 }
 
+/** An M-Pesa code as it was typed, by the buyer or the owner. */
+function readCode(typed: string): string {
+  const code = typed.trim().toUpperCase();
+  if (!/^[A-Z0-9]{10}$/.test(code)) throw new StoreError("An M-Pesa code has 10 letters and numbers, like TLU4AB12CD.");
+  return code;
+}
+
 /** The buyer says they paid the till by hand. The owner has to confirm it. */
 export async function claimPayment(token: string, code: string): Promise<void> {
-  const clean = code.trim().toUpperCase();
-  if (!/^[A-Z0-9]{10}$/.test(clean)) throw new StoreError("An M-Pesa code has 10 letters and numbers, like TLU4AB12CD.");
+  const clean = readCode(code);
   const alert = await db().transaction(async (tx) => {
     const [order] = await tx.update(orders).set({ claimedCodes: sql`array_append(${orders.claimedCodes}, ${clean})` })
       .where(and(eq(orders.token, token), eq(orders.status, "pending"), sql`cardinality(${orders.claimedCodes}) < ${CLAIMS_PER_ORDER}`, sql`${clean} <> all(${orders.claimedCodes})`)).returning();
@@ -365,7 +372,7 @@ export async function claimPayment(token: string, code: string): Promise<void> {
 
 /** Run by the owner after seeing the money on the till statement. `linksEmailedAt` is empty if the email failed. */
 export async function confirmByHand(number: number, code: string): Promise<Order> {
-  const receipt = code.trim().toUpperCase();
+  const receipt = readCode(code);
   const order = await db().transaction(async (tx) => {
     await takeTurns(tx, `receipt:${receipt}`);
     // Payments too: the code of a second payment for an order, waiting for its refund, is only there.

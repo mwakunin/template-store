@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { inspect } from "node:util";
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
@@ -9,7 +10,9 @@ import { POST as callback } from "@/app/api/payments/callback/[secret]/[payment]
 import { POST as startOrder } from "@/app/api/orders/route";
 import { POST as promptAgain } from "@/app/api/orders/[token]/prompt/route";
 import { GET as orderStatus } from "@/app/api/orders/[token]/route";
+import { POST as claim } from "@/app/api/orders/[token]/claim/route";
 import { POST as resend } from "@/app/api/resend/route";
+import OrderPage from "@/app/orders/[token]/page";
 import { fileName, getProduct } from "./catalog";
 import { closeDb, db } from "./db";
 import { orders, ownerAlerts, payments } from "./db/schema";
@@ -567,6 +570,15 @@ test("an order number with a mistake in it is refused", () => {
   for (const typed of ["TS-0001O", "TS-", "TS-1-2", "12a", "", "1.2", "-12"]) expect(() => readOrderNumber(typed)).toThrow("not an order number");
 });
 
+test("a code the owner mistyped is refused, and the order stays as it was", async () => {
+  const { o, id } = await prompted();
+  for (const typed of ["TLU4AB12C", "TLU4AB12CDE", "TLU4AB12C-", ""]) await expect(confirmByHand(o.number, typed)).rejects.toThrow("10 letters and numbers");
+  expect(await findOrder(o.token)).toMatchObject({ status: "pending", mpesaReceipt: null });
+  await confirmByHand(o.number, " tlu4ab12cd ");
+  await safaricom(id, 0);
+  expect(mail.tellOwner).not.toHaveBeenCalled();
+});
+
 test("confirming by hand says when the email to the buyer failed", async () => {
   const [a, b] = [await order(), await order()];
   mail.sendDownloadLinks.mockResolvedValueOnce(false);
@@ -588,6 +600,41 @@ test("one order can't fill the owner's inbox with codes", async () => {
   const results = await Promise.allSettled(codes);
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(3);
   expect(mail.tellOwner).toHaveBeenCalledTimes(3);
+});
+
+test("a database fault is logged without the buyer's link, email or phone", async () => {
+  const { o, id } = await prompted();
+  const { id: payment } = await paymentOf(o.id);
+  const logged: unknown[][] = [];
+  const logs = (["error", "warn"] as const).map((kind) => vi.spyOn(console, kind).mockImplementation((...args) => { logged.push(args); }));
+  // Postgres can quote a value as well, in the detail of its error.
+  const fails = async () => { throw Object.assign(new Error(`bad value ${o.token}`), { code: "57P03", detail: o.token }); };
+  const inTransaction = { query: async (q: { text: string }) => (q.text.startsWith("begin") || q.text === "rollback" ? { rows: [] } : fails()), release: () => {} };
+  const pool = db().$client;
+  const broken = [vi.spyOn(pool, "query").mockImplementation(fails), vi.spyOn(pool, "connect").mockImplementation(async () => inTransaction as never)];
+  const send = (body: object) => new Request("http://x", { method: "POST", body: JSON.stringify(body) });
+  const its = params({ token: o.token });
+  try {
+    const answers = [
+      () => download(new Request("http://x"), its), () => orderStatus(new Request("http://x"), its), () => promptAgain(send({ phone: PHONE }), its),
+      () => claim(send({ code: "TLU4AB12CD" }), its), () => startOrder(send({ slug: free.slug, email: o.email })), () => safaricom(id, 0, { payment }),
+    ];
+    for (const [n, ask] of answers.entries()) {
+      expect((await ask()).status).toBe(500);
+      expect(logged).toHaveLength(n + 1);
+    }
+    await resend(send({ email: o.email }));
+    await later.mock.calls[0][0]();
+    expect(logged).toHaveLength(answers.length + 1);
+    logged.push([await OrderPage(its).catch((error: unknown) => error)]); // Next.js logs this one
+  } finally {
+    for (const mock of [...logs, ...broken]) mock.mockRestore();
+  }
+  for (const line of logged.map((args) => inspect(args, { depth: 9 }))) {
+    expect(line).toContain("Failed query (57P03)");
+    expect(line).toMatch(/\n\s+at /); // and still says where
+    for (const secret of [o.token, o.email, PHONE, "TLU4AB12CD"]) expect(line).not.toContain(secret);
+  }
 });
 
 test("the order route ignores a price sent by the browser and checks what was typed", async () => {

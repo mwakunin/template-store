@@ -3,7 +3,8 @@
 export const BRAND = {
   name: "Template Store",
   tagline: "Excel templates made for Kenyan business",
-  /** Shown to buyers who need help. Set both before going live. */
-  supportEmail: process.env.SUPPORT_EMAIL ?? "",
-  whatsapp: process.env.SUPPORT_WHATSAPP ?? "",
-} as const;
+  /** Shown to buyers who need help. Set both before going live. Not settings, because most pages are made during the build. */
+  supportEmail: "",
+  /** In full, without the plus: 254712345678 */
+  whatsapp: "",
+};

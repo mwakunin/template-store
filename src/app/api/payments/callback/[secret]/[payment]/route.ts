@@ -1,3 +1,4 @@
+import { withoutValues } from "@/lib/db";
 import { env } from "@/lib/env";
 import { readCallback, sameSecret } from "@/lib/mpesa/callback";
 import { settleCallback } from "@/lib/orders";
@@ -15,7 +16,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ sec
   } catch (error) {
     // Not saved, so don't say it was. Whether or not Safaricom sends it again,
     // the sweep asks about this payment, even one we already heard had failed.
-    console.error("M-Pesa callback failed:", error);
+    console.error("M-Pesa callback failed:", withoutValues(error));
     return Response.json({ ResultCode: 1, ResultDesc: "Try again" }, { status: 500 });
   }
   return Response.json({ ResultCode: 0, ResultDesc: "Accepted" });

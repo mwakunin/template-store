@@ -4,7 +4,7 @@ Excel template store for Kenya: a generator (`templates/`) and a Next.js shop (`
 
 ## Rules
 
-- **Prices, versions and slugs live only in `src/lib/catalog.ts`; tax rates only in `templates/rates.ts`; the store's name only in `src/lib/brand.ts`.** Never take a price from a request.
+- **Prices, versions and slugs live only in `src/lib/catalog.ts`; tax rates only in `templates/rates.ts`; the store's name and contacts only in `src/lib/brand.ts`.** Never take a price from a request.
 - **Money is integer cents**, in fields ending `Cents`. M-Pesa takes whole shillings, so prices are multiples of 100.
 - **A file is sold only after `pnpm templates` passes in real Excel.** Don't copy files into `private/templates` by hand, and never put them under `public/`.
 - **Every template has checks** whose expected figures are worked out apart from its formulas. The PAYE sheet is compared with `calculatePay`, which must never be derived from the sheet.
@@ -17,7 +17,7 @@ Excel template store for Kenya: a generator (`templates/`) and a Next.js shop (`
 - **What the owner must act on goes through `alertOwner`**, in the transaction that made it true, then `deliver`. The sweep sends it again if the email fails.
 - **A limit counted from rows needs `takeTurns`**, or two requests at once can both pass it.
 - **When raising a version, add the old one to `earlier`** in the catalogue and keep its file. Buyers past their first year still download it.
-- **An order's token is its key.** Don't log it or send it to other sites.
+- **An order's token is its key.** Don't log it or send it to other sites. A database error carries the query's values, so log it through `withoutValues`.
 - Tests empty their database, so they use `store_test`, never `store_dev`.
 
 ## Commands

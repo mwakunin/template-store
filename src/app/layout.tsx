@@ -4,7 +4,6 @@ import { BRAND } from "@/lib/brand";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.APP_URL || "http://localhost:3020"),
   title: { default: `${BRAND.name}: ${BRAND.tagline}`, template: `%s | ${BRAND.name}` },
   description: "Excel templates for Kenyan businesses: bookkeeping, cashbook, PAYE and invoices. Pay by M-Pesa and download at once.",
 };
